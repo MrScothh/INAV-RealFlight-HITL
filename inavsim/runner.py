@@ -29,6 +29,7 @@ ARMING_FLAGS = {2: "ARMED", 3: "WAS_EVER_ARMED", 4: "SIMULATOR_MODE_HITL", 5: "S
                 26: "INVALID_SETTING", 27: "PWM_OUTPUT_ERROR", 28: "NO_PREARM", 29: "DSHOT_BEEPER", 30: "LANDING_DETECTED"}
 
 LOG_COLUMNS = (["t", "physics_t", "phase", "armed", "lat", "lon", "alt_asl", "agl", "airspeed", "groundspeed",
+                "vn", "ve", "vd",
                 "roll", "pitch", "yaw", "ax", "ay", "az", "gx", "gy", "gz", "pressure", "baro_low_m", "new_gps",
                 "range_cm", "faults", "out_roll", "out_pitch", "out_yaw", "out_throttle", "rc_throttle",
                 "inav_roll", "inav_pitch", "inav_yaw"] + ["debug%d" % i for i in range(8)] + ["sim_channels"])
@@ -74,6 +75,7 @@ def wait_calibrated(link, log, up_s=15.0):
 
 ARM_TIMEOUT_S = 60.0
 FEATURE_GPS = 1 << 7
+STALL_S = 0.02          # RealFlight sends a state every 3-4 ms
 
 
 def connect(o, log):
@@ -141,6 +143,38 @@ def _connect(o, log, sitl):
 def is_armed(link):
     st = link.request(msp.MSP2_INAV_STATUS, b"", 0.5)
     return bool(st and len(st) >= 13 and struct.unpack_from("<I", st, 9)[0] & 4)
+
+
+class AttitudeCheck:
+    """A plan arms once INAV's attitude agrees with the simulator's, as a pilot waits on the ground after power-up: with
+    HITL_USE_IMU INAV estimates it from the simulated sensors, fast only in its first 20 s, and a multirotor armed on a
+    heading still off flies a growing spiral in position hold."""
+
+    def __init__(self, link, o):
+        st = link.request(msp.MSP2_INAV_STATUS, b"", 0.5)
+        # no compass, or one turned on purpose: no heading to compare
+        self.heading = bool(st and len(st) >= 6 and struct.unpack_from("<H", st, 4)[0] & 4) and not o.mag_rotate
+        self.ready_at = self.off = None
+
+    def feed(self, sent, reply, t, log, name):
+        if self.ready_at is not None or sent is None:
+            return
+        self.off = [abs((a - b + 1800) % 3600 - 1800) / 10.0
+                    for a, b in zip(reply.attitude_dd, (sent.roll_dd, sent.pitch_dd, sent.yaw_dd))]
+        if self.off[0] <= 3 and self.off[1] <= 3 and (self.off[2] <= 5 or not self.heading):
+            self.ready_at = t
+            log("INAV's attitude agrees with %s's" % name)
+
+    def arm_switch(self, t):
+        """Up 2 s in every 3, from 3 s into the flight and once the attitude agrees."""
+        if self.ready_at is None:
+            return False
+        start = max(3.0, self.ready_at)
+        return t > start and (t - start) % 3 > 1
+
+    def why(self):
+        off = tuple(self.off or (0, 0, 0))
+        return "INAV's attitude %.0f/%.0f/%.0f deg off the simulator's (roll/pitch/heading)" % off
 
 
 def leave_hitl(link, last_frame, giving_rc, log, wait_s=5.0):
@@ -211,12 +245,15 @@ def run(backend, o):
     plan_memo = {"climb_throttle": (o.plan_params or {}).get("climb_throttle", planmod.DEFAULTS["climb_throttle"])}
     try:
         priority.set_priority(os.getpid())
+        # the simulator first, so its sensors reach INAV right after its boot: INAV settles its attitude fast only in
+        # its first 20 s, which on a real aircraft are spent on the ground
+        backend.start(log)
+        log("%s connected" % backend.name)
         link, sitl = connect(o, log)
         if sitl and not sitl.wsl:
             priority.raise_all(sitl.pids(), log, "the SITL")
         sensors = SensorModel(o)
-        backend.start(log)
-        log("%s connected" % backend.name)
+        check = AttitudeCheck(link, o)
         need_motors, servo_hz = backend.needs()
         hwnd = backend.window_handle() if font else None
         if font and not hwnd:
@@ -227,7 +264,11 @@ def run(backend, o):
             osd_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             log("OSD over the %s window (font %s)" % (backend.name, font))
         t0 = report = last_state = time.monotonic()
-        truth = backend.wait_state(5.0)
+        truth = held = backend.wait_state(5.0)
+        if truth is not None and truth.crashed and hasattr(backend, "reset"):
+            # it can tip over while INAV is set up
+            backend.reset(log, "the model is lying crashed")
+            truth = held = backend.wait_state(5.0)
         if truth is None:
             raise SystemExit("no state from %s" % backend.name)
         if o.site:
@@ -239,7 +280,7 @@ def run(backend, o):
             if o.duration and t > o.duration:
                 log("duration reached")
                 break
-            truth = backend.wait_state(0.1)
+            truth = backend.wait_state(STALL_S)
             if truth is None:
                 if getattr(backend, "failed", None):
                     log(backend.failed + ": the flight ends here")
@@ -250,9 +291,13 @@ def run(backend, o):
                 if now - last_state > 3 and now - stalled_note > 10:
                     stalled_note = now
                     log("%s's physics is not moving: a menu open, a crash, or the simulator paused" % backend.name)
-                continue
-            last_state = now
-            if truth.crashed:
+                # in HITL INAV keeps the last rates it was sent and integrates them for as long as the simulator
+                # stalls (58 deg of roll in 1.4 s, measured): its last state standing still instead
+                truth = held.still()
+            else:
+                last_state = now
+                held = truth
+            if truth.crashed and not crashed:
                 log("the model crashed")
                 crashed = True
                 if o.stop_on_crash or plan:
@@ -261,7 +306,7 @@ def run(backend, o):
             rc, radio_lost, phase = None, False, ""
             if plan:
                 rc, radio_lost, phase = planmod.sticks(plan, None if armed_at is None else t - armed_at,
-                                                       t > 3 and (t - 3) % 3 > 1, truth.agl, plan_memo)
+                                                       check.arm_switch(t), truth.agl, plan_memo)
                 if phase == "end":
                     log("plan finished")
                     break
@@ -307,30 +352,38 @@ def run(backend, o):
             motor_us = reply.throttle_us
             debug[reply.debug_index] = reply.debug_value
             backend.set_outputs(reply, motors, servos)
+            check.feed(frame, reply, t, log, backend.name)
 
             if armed and armed_at is None:
                 armed_at = t
-                log("armed")
+                log("armed" if check.ready_at is not None else "armed with " + check.why())
             if plan and armed_at is None and t > 10 and now - last_status >= 10:
                 last_status = now
-                d = link.request(msp.MSP2_INAV_STATUS, b"", 0.1)
-                if d and len(d) >= 13:
-                    flags = struct.unpack_from("<I", d, 9)[0]
-                    blockers = " ".join(ARMING_FLAGS.get(i, str(i)) for i in range(32) if flags >> i & 1)
-                    if o.port and "NAVIGATION_UNSAFE" in blockers:
-                        f = link.request(msp.MSP_FEATURE, b"", 0.1)
-                        if f and len(f) >= 4 and not struct.unpack_from("<I", f)[0] & FEATURE_GPS:
-                            blockers += (" (INAV turned its GPS feature off at boot, so it ignores the simulated GPS: "
-                                         "give the GPS function to a serial port, or set gps_provider = MSP)")
+                why = None
+                if check.ready_at is None:
+                    why = check.why()
+                else:
+                    d = link.request(msp.MSP2_INAV_STATUS, b"", 0.1)
+                    if d and len(d) >= 13:
+                        flags = struct.unpack_from("<I", d, 9)[0]
+                        why = "arming flags: " + " ".join(ARMING_FLAGS.get(i, str(i))
+                                                          for i in range(32) if flags >> i & 1)
+                        if o.port and "NAVIGATION_UNSAFE" in why:
+                            f = link.request(msp.MSP_FEATURE, b"", 0.1)
+                            if f and len(f) >= 4 and not struct.unpack_from("<I", f)[0] & FEATURE_GPS:
+                                why += (" (INAV turned its GPS feature off at boot, so it ignores the simulated GPS: "
+                                        "give the GPS function to a serial port, or set gps_provider = MSP)")
+                if why:
                     if t > ARM_TIMEOUT_S:
-                        log("INAV did not arm in %.0f s: %s" % (ARM_TIMEOUT_S, blockers))
+                        log("INAV did not arm in %.0f s: %s" % (ARM_TIMEOUT_S, why))
                         break
-                    log("not armed, arming flags: %s" % blockers)
+                    log("not armed, %s" % why)
             if writer:
                 writer.writerow(["%.3f" % t, "%.4f" % truth.time, phase, int(armed), "%.7f" % (frame.lat / 1e7),
                                  "%.7f" % (frame.lon / 1e7), "%.2f" % truth.alt_asl,
                                  "" if truth.agl is None else "%.2f" % truth.agl,
                                  "" if truth.airspeed is None else "%.2f" % truth.airspeed, "%.2f" % truth.groundspeed,
+                                 "%.3f" % truth.vel_ned[0], "%.3f" % truth.vel_ned[1], "%.3f" % truth.vel_ned[2],
                                  frame.roll_dd, frame.pitch_dd, frame.yaw_dd] + ["%.0f" % v for v in frame.acc_mg]
                                 + ["%.1f" % v for v in frame.gyro_dps]
                                 + ["%.0f" % frame.pressure_pa, "%.2f" % info["baro_low_m"], info["new_gps"],

@@ -229,7 +229,7 @@ class RealFlight:
             raise SystemExit("RealFlight has channels 1-12: --reverse %s" % o.reverse)
         self.physics_time = -1.0
         self.last = None
-        self.ground_since = None
+        self.rest_attitude = self.rest_since = None
         self.last_seen = self.last_check = 0.0
         self.failed = None
         self.camera_before = None
@@ -248,14 +248,17 @@ class RealFlight:
                              "RealFlight Link enabled (Settings > Physics > Quality)?")
         st = self.pool.wait_newer(-1.0, 5.0)
         if st and st.get("currentAircraftStatus") == "CAS-CRASHED":
-            log("the model was lying crashed: put back on its start position")
-            FlightAxis(self.o.host).simple("ResetAircraft")
-            time.sleep(1.0)
+            self.reset(log, "the model was lying crashed")
         from .. import priority
         from .rf_session import realflight_running
         self.priority_before = priority.raise_all(realflight_running(), log, "RealFlight")
         if self.o.rf_camera == "chase":
             self.chase_camera(log)
+
+    def reset(self, log, why):
+        log("%s: put back on its start position" % why)
+        FlightAxis(self.o.host).simple("ResetAircraft")
+        time.sleep(1.0)
 
     def chase_camera(self, log):
         from .rf_session import camera_menu, menu_command
@@ -306,31 +309,38 @@ class RealFlight:
         u, v, w = st.get("velocityWorldU-MPS", 0.0), st.get("velocityWorldV-MPS", 0.0), st.get("velocityWorldW-MPS", 0.0)
         touching = st.get("isTouchingGround") in ("true", 1.0)
         now = st.get("currentPhysicsTime-SEC", 0.0)
-        if not touching or self.ground_since is None:
-            self.ground_since = now if touching else None
-        resting = touching and now - self.ground_since > 0.3 and st.get("groundspeed-MPS", 0.0) < 0.3
+        # at rest: on the ground, not moving, its attitude held within 0.5 deg for 0.3 s (a quad tipping over as it
+        # lifts off still touches the ground)
+        attitude = (st.get("roll-DEG", 0.0), st.get("inclination-DEG", 0.0), st.get("azimuth-DEG", 0.0))
+        if (not touching or st.get("groundspeed-MPS", 0.0) >= 0.3 or self.rest_attitude is None or now < self.rest_since
+                or max(abs((a - b + 180.0) % 360.0 - 180.0) for a, b in zip(attitude, self.rest_attitude)) > 0.5):
+            self.rest_attitude, self.rest_since = attitude, now
+        resting = touching and now - self.rest_since > 0.3
         roll_dd = round(st.get("roll-DEG", 0.0) * 10)
         pitch_dd = round(-st.get("inclination-DEG", 0.0) * 10)
         yaw_dd = round(azimuth_to_yaw(st.get("azimuth-DEG", 0.0)) * 10) % 3600
-        if st.get("currentAircraftStatus") == "CAS-WAITINGTOLAUNCH" or resting:
-            # its accelerations mean nothing before the launch, and at rest it gives a noisy 0.9 g, which keeps
-            # INAV's landing detector from seeing the landing: gravity itself, turned with the attitude
-            acc = geo.earth_to_body((0.0, 0.0, 1000.0), geo.quaternion_from_rpy(roll_dd, pitch_dd, yaw_dd))
-        else:
-            acc = (st.get("accelerationBodyAX-MPS2", 0.0) / geo.GRAVITY * 1000,
-                   -st.get("accelerationBodyAY-MPS2", 0.0) / geo.GRAVITY * 1000,
-                   -st.get("accelerationBodyAZ-MPS2", 0.0) / geo.GRAVITY * 1000)
+        acc = (st.get("accelerationBodyAX-MPS2", 0.0) / geo.GRAVITY * 1000,
+               -st.get("accelerationBodyAY-MPS2", 0.0) / geo.GRAVITY * 1000,
+               -st.get("accelerationBodyAZ-MPS2", 0.0) / geo.GRAVITY * 1000)
         # RealFlight's yaw rate is positive nose left, which is INAV's convention (measured in a turn: on the
         # ground it is wheel noise)
         gyro = (st.get("rollRate-DEGpSEC", 0.0), -st.get("pitchRate-DEGpSEC", 0.0), st.get("yawRate-DEGpSEC", 0.0))
-        return Truth(time=self.physics_time, lat=lat, lon=lon, alt_asl=st.get("altitudeASL-MTR", 0.0),
-                     agl=st.get("altitudeAGL-MTR"), roll_dd=roll_dd, pitch_dd=pitch_dd, yaw_dd=yaw_dd,
-                     acc_mg=acc, gyro_dps=gyro, vel_ned=(v, -u, w), groundspeed=st.get("groundspeed-MPS", 0.0),
-                     course_deg=math.degrees(math.atan2(-u, v)) % 360.0, airspeed=st.get("airspeed-MPS", 0.0),
-                     vbat=st.get("batteryVoltage-VOLTS"), current=st.get("batteryCurrentDraw-AMPS"),
-                     # a crash, or a model lying on its side or back (RealFlight does not always call that one)
-                     crashed=st.get("currentAircraftStatus") == "CAS-CRASHED"
-                     or (resting and abs(st.get("roll-DEG", 0.0)) > 45.0))
+        truth = Truth(time=self.physics_time, lat=lat, lon=lon, alt_asl=st.get("altitudeASL-MTR", 0.0),
+                      agl=st.get("altitudeAGL-MTR"), roll_dd=roll_dd, pitch_dd=pitch_dd, yaw_dd=yaw_dd,
+                      acc_mg=acc, gyro_dps=gyro, vel_ned=(v, -u, w), groundspeed=st.get("groundspeed-MPS", 0.0),
+                      course_deg=math.degrees(math.atan2(-u, v)) % 360.0, airspeed=st.get("airspeed-MPS", 0.0),
+                      vbat=st.get("batteryVoltage-VOLTS"), current=st.get("batteryCurrentDraw-AMPS"),
+                      # a crash, or a model lying on its side or back (RealFlight does not always call that one)
+                      crashed=st.get("currentAircraftStatus") == "CAS-CRASHED"
+                      or (resting and abs(st.get("roll-DEG", 0.0)) > 45.0))
+        if resting:
+            # it gives a noisy 0.9 g, which keeps INAV's landing detector from seeing the landing, and wheel jitter as
+            # rates (1 deg/s on average), which INAV's attitude estimate integrates
+            return truth.still()
+        if st.get("currentAircraftStatus") == "CAS-WAITINGTOLAUNCH":
+            # its accelerations mean nothing before the launch, its rates do (a quad tipping over as it lifts off)
+            truth.acc_mg = truth.still().acc_mg
+        return truth
 
     def rc(self):
         """RealFlight's own controller, channels 1-8, in us."""

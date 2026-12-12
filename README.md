@@ -30,7 +30,8 @@ the runway, puts RealFlight's settings back and logs every frame.
 - **Configuration from a file.** `--config FILE` sends CLI commands and saves before the flight
   (`configs/airplane.txt`, `configs/multirotor.txt`); `--save-diff FILE` keeps INAV's diff after it.
 - **Scripted flights** (`--plan`): take-offs, RTH, failsafe, hover, for aeroplanes and multirotors, flown through the
-  SIM receiver; the tool cycles the arm switch until INAV arms and prints what blocks it meanwhile.
+  SIM receiver; once INAV's attitude agrees with the simulator's, the tool cycles the arm switch until INAV arms and
+  prints what blocks it meanwhile.
 - **Sensor error models** measured on a real aeroplane: noise, compass disturbed by the motor current, barometer
   errors with airspeed and near the ground, GPS latency.
 - **Faults** at a time after arming or at a navigation state: GPS lost, frozen, jumping, drifting; pitot failed or
@@ -108,9 +109,13 @@ is motor 1 on channel 3, `S01-01` servo 1 (numbered as in `smix`) on channel 1. 
 
 **Flaps and gear** without `--chanmap`: `--flaps-servo N` and `--gear-servo N` read those servos from INAV.
 
-**On the ground** RealFlight reports a noisy 0.9 g at rest; the tool sends INAV gravity itself there, 1 g turned
-with the model's attitude, as a real accelerometer would read it, or INAV's landing detector never sees the landing
-and never disarms.
+**On the ground** RealFlight reports a noisy 0.9 g at rest, and its wheels' jitter as rates (1 deg/s on average);
+the tool sends INAV a model at rest as standing still, gravity alone turned with its attitude and no rotation, as real
+sensors would read it. Otherwise INAV's landing detector does not see the landing, and its attitude drifts.
+
+**Stalls** RealFlight's physics can stop for a moment (0.4-1.4 s measured, with the PC in use). In HITL INAV keeps the
+last rates it was sent and integrates them meanwhile: 58 deg of roll in 1.4 s on a rollout. While the physics stands
+still, the tool sends INAV the last state standing still.
 
 ## Running
 
@@ -188,7 +193,16 @@ when INAV disarms after landing, at `--duration`, or with Ctrl-C. Plans are list
 | `--no-pitot` | no airspeed sensor (INAV's virtual pitot can still run) |
 | `--rangefinder` | the height over the ground as a rangefinder, up to 10 m |
 | `--current-sensor` | the simulator's battery current |
-| `--use-imu` | INAV computes its attitude from the simulated gyro and accelerometer instead of taking the simulator's |
+| `--no-use-imu` | INAV takes the simulator's attitude as it is, instead of estimating it from the simulated gyro and accelerometer as on a real board (the default) |
+
+INAV estimates its own attitude by default (`HITL_USE_IMU`), so it runs the code it flies with. Taken from the
+simulator, the attitude changes once per frame (every 3-4 ms) while INAV's loop runs every 0.5 ms: a staircase no real
+board produces.
+
+INAV settles its attitude ten times faster in its first 20 s, which on a real aircraft are spent on the ground after
+power-up; the tool starts the simulator before INAV, so the simulated sensors arrive in that time. A plan arms only
+once INAV's attitude agrees with the simulator's (3 deg in roll and pitch, 5 in heading when INAV has a compass): a
+multirotor armed on a heading still off flies a growing spiral in position hold.
 
 ## Faults
 

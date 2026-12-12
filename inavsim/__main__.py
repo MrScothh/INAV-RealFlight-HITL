@@ -60,7 +60,9 @@ def common_arguments(p):
     g.add_argument("--no-pitot", action="store_true", help="no airspeed sensor (a virtual pitot can still run)")
     g.add_argument("--rangefinder", action="store_true", help="the height over the ground as a rangefinder, to 10 m")
     g.add_argument("--current-sensor", action="store_true", help="the simulator's battery current as a current sensor")
-    g.add_argument("--use-imu", action="store_true", help="INAV computes the attitude from the simulated gyro and acc")
+    g.add_argument("--use-imu", action=argparse.BooleanOptionalAction, default=True,
+                   help="INAV estimates its attitude from the simulated gyro and accelerometer, as on a real board "
+                        "(default); --no-use-imu: INAV takes the simulator's attitude as it is")
     g.add_argument("--sensor-noise", action="store_true",
                    help="gyro, accelerometer, barometer and compass noise measured on a real aeroplane")
     g.add_argument("--mag-current", action="store_true", help="the compass disturbed by the motor current")

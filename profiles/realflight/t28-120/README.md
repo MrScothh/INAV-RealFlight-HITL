@@ -45,3 +45,12 @@ the gear retracts in the climb and the flaps come down to half for the landing, 
 | `takeoff_rth` | `--sensor-noise --seed 1` | 10 m past the point, 2 m off the centre line, 14.5 m/s, sink from 2 m 1.05 m/s | intact, disarmed |
 | `takeoff_rth` | `--sensor-noise --seed 2` | 8 m past the point, 3 m off, 14.8 m/s, sink 1.08 m/s | intact, disarmed |
 | `takeoff_rth` | `--sensor-noise --seed 3` | 7 m past the point, 3 m off, 14.8 m/s, sink 1.09 m/s | intact, disarmed |
+
+Flown again with INAV estimating its own attitude from the simulated sensors (`HITL_USE_IMU`, the default since), all
+six channels: INAV's attitude within 0.5 deg of RealFlight's at arming, its roll within 3.7 deg for the whole flight.
+
+| Plan | Options | Touchdown (landing point 30 m before the start) | Result |
+|---|---|---|---|
+| `takeoff_rth` | `--sensor-noise --seed 7` | 8 m past the point, 3 m off the centre line, 14.4 m/s, sink from 2 m 0.99 m/s | intact, disarmed |
+| `takeoff_rth` | `--sensor-noise --seed 8` | 7 m past the point, 1 m off, 14.6 m/s, sink 1.04 m/s | intact, disarmed |
+| `takeoff_rth` | `--sensor-noise --seed 9` | 10 m past the point, on the centre line, 14.3 m/s, sink 1.02 m/s | intact, disarmed |
