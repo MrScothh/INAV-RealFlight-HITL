@@ -76,6 +76,12 @@ def common_arguments(p):
                         "end; repeatable or comma separated. python -m inavsim faults lists them")
     g.add_argument("--seed", type=int, default=1, help="the noise sequence")
 
+    g = p.add_argument_group("OSD")
+    g.add_argument("--osd", action=argparse.BooleanOptionalAction, help="draw INAV's OSD over the simulator's window "
+                                                                       "(PySide6); profiles turn it on")
+    g.add_argument("--osd-font", metavar="MCM", help="an INAV analogue OSD font; by default INAV's bold, an INAV "
+                                                       "Configurator's or downloaded once from its repository")
+    g.add_argument("--osd-port", type=int, default=5990, help="local UDP port to the OSD window")
     g = p.add_argument_group("output")
     g.add_argument("--log", metavar="CSV", help="every frame: what INAV was sent, its outputs, attitude and debug values")
     g.add_argument("--duration", type=float, default=0, metavar="S", help="stop after S seconds (0: never)")

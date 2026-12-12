@@ -28,6 +28,7 @@ SIM = {
     ("Main", "OpenNewUserWelcome"): "BOOL:No",
     ("Main", "OpenMenuNotificationOnStartUp"): "BOOL:No",
     ("Main", "DisplayRadioReminderOnExit"): "BOOL:No",  # and one at exit holds the closing
+    ("Gadgets", "FlightModesGadget"): "BOOL:No",       # RealFlight's own stabiliser modes, under INAV's OSD
 }
 # RealFlight runs one physics step per rendered frame: a lighter picture is more states for INAV
 FAST_GRAPHICS = {
@@ -195,6 +196,74 @@ def dismiss_error_dialogs(pids):
                 user32.PostMessageW(c, 0x00F5, 0, 0)           # BM_CLICK
                 found.append(d)
     return bool(found)
+
+
+def camera_menu(title="RealFlight Evolution"):
+    """RealFlight's View > Camera Type items as {F key: (command, checked, enabled)}, "F1" the fixed position and "F3"
+    the chase camera; None without a RealFlight window. RealFlight updates the ticks and the greying only when the
+    menu opens, so it is told the menu is opening first."""
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32")
+    user32.FindWindowW.restype = wintypes.HWND
+    user32.GetMenu.restype = wintypes.HMENU
+    user32.GetMenu.argtypes = [wintypes.HWND]
+    user32.GetSubMenu.restype = wintypes.HMENU
+    user32.GetSubMenu.argtypes = [wintypes.HMENU, ctypes.c_int]
+    user32.GetMenuItemCount.argtypes = [wintypes.HMENU]
+    user32.GetMenuItemID.argtypes = [wintypes.HMENU, ctypes.c_int]
+    user32.GetMenuItemID.restype = wintypes.UINT
+    user32.GetMenuStringW.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.LPWSTR, ctypes.c_int, wintypes.UINT]
+    user32.GetMenuState.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.UINT]
+    user32.GetMenuState.restype = wintypes.UINT
+    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    hwnd = user32.FindWindowW(None, title)
+    bar = user32.GetMenu(hwnd) if hwnd else None
+    if not bar:
+        return None
+
+    def items(menu):
+        out = {}
+        for i in range(user32.GetMenuItemCount(menu)):
+            buf = ctypes.create_unicode_buffer(128)
+            user32.GetMenuStringW(menu, i, buf, 128, 0x400)          # MF_BYPOSITION
+            key = buf.value.rpartition("\t")[2]
+            if re.fullmatch(r"F[1-4]", key):
+                out[key] = user32.GetMenuItemID(menu, i)
+        return out
+
+    def find(menu, depth):
+        for i in range(user32.GetMenuItemCount(menu)):
+            sub = user32.GetSubMenu(menu, i)
+            if not sub:
+                continue
+            got = items(sub)
+            if "F1" in got and "F3" in got:
+                return sub, got
+            if depth < 2:
+                r = find(sub, depth + 1)
+                if r:
+                    return r
+        return None
+    found = find(bar, 0)
+    if not found:
+        return None
+    popup, ids = found
+    user32.SendMessageW(hwnd, 0x0117, popup, 0)                       # WM_INITMENUPOPUP
+    out = {}
+    for key, cid in ids.items():
+        state = user32.GetMenuState(bar, cid, 0)                       # MF_BYCOMMAND
+        out[key] = (cid, bool(state & 0x8), not state & 0x3)           # MF_CHECKED; MF_GRAYED | MF_DISABLED
+    return out
+
+
+def menu_command(command, title="RealFlight Evolution"):
+    """A menu command posted to RealFlight's window, as a click on the item would: no keyboard focus needed."""
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32")
+    user32.FindWindowW.restype = wintypes.HWND
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    hwnd = user32.FindWindowW(None, title)
+    return bool(hwnd) and bool(user32.PostMessageW(hwnd, 0x0111, command, 0))     # WM_COMMAND
 
 
 def joysticks():

@@ -12,7 +12,9 @@
       0,
       20
     ],
-    "chanmap": "M01-03,S01-01,S02-02,S03-04,S04-07,S05-06"
+    "chanmap": "M01-03,S01-01,S02-02,S03-04,S04-07,S05-06",
+    "osd": true,
+    "current_sensor": true
   },
   "plan": {
     "takeoff_throttle": 1850,

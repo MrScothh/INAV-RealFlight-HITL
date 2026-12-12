@@ -139,3 +139,91 @@ class Profiles(unittest.TestCase):
         self.assertTrue(o.config[0].endswith(os.path.join("t28-120", "config.txt")))
         self.assertEqual(o.reverse, "2")              # given here: wins over the profile
         self.assertIn("rotate_pitch", o.plan_params)
+
+
+def encode_osd(screen, rows, cols, y, x, budget=80):
+    """INAV's mspWriteSimulatorOSD in Python: one piece of the screen from (y, x); returns (bytes, next y, next x)."""
+    out = bytearray([255, rows, cols, y, x])
+    high = blink = False
+    count_bytes = 0
+    processed = rows
+    while count_bytes < budget:
+        count, last, blink1 = 0, 0, False
+        while True:
+            c = screen[y][x] & 0x1FF or 32
+            b2 = bool(screen[y][x] & 0x200)
+            if count == 0:
+                last, blink1 = c, b2
+            elif last != c or b2 != blink1 or count == 63:
+                break
+            count += 1
+            x += 1
+            if x == cols:
+                x, y, processed = 0, y + 1, processed - 1
+                if y == rows:
+                    y = 0
+        cmd = 0
+        if blink1 != blink:
+            cmd |= 128
+            blink = blink1
+        if (last > 255) != high:
+            cmd |= 64
+            high = last > 255
+        if count == 1 and cmd == 64:
+            out += bytes([255, last & 0xFF])
+            count_bytes += 2
+        elif count > 2 or cmd or last in (255, 0x100, 0x1FF):
+            out += bytes([0, cmd | count, last & 0xFF])
+            count_bytes += 3
+        elif count == 2:
+            out += bytes([last & 0xFF] * 2)
+            count_bytes += 2
+        else:
+            out += bytes([last & 0xFF])
+            count_bytes += 1
+        if processed <= 0:
+            break
+    out += bytes([0, 0])
+    return bytes(out), y, x
+
+
+class Osd(unittest.TestCase):
+    def test_pieces_build_the_screen(self):
+        import random
+        from inavsim.osd import Screen
+        rnd = random.Random(4)
+        rows, cols = 20, 53
+        screen = [[32] * cols for _ in range(rows)]
+        for _ in range(300):
+            r, c = rnd.randrange(rows), rnd.randrange(cols)
+            screen[r][c] = rnd.choice([65, 66, 0x10A, 0x1FF, 255, 0x100]) | (0x200 if rnd.random() < 0.2 else 0)
+        s = Screen()
+        y = x = 0
+        for _ in range(200):
+            data, y, x = encode_osd(screen, rows, cols, y, x)
+            self.assertTrue(s.feed(data))
+        want = [((c & 0x1FF) or 32) | (c & 0x200) for row in screen for c in row]
+        self.assertEqual(s.chars, want)
+
+    def test_no_osd(self):
+        from inavsim.osd import Screen
+        self.assertFalse(Screen().feed(bytes([255, 0])))
+
+    def test_mcm_font(self):
+        import os
+        import tempfile
+        from inavsim.osd import read_mcm
+        # glyph 0: first row black, white, transparent, transparent then transparent; glyph 1 all white
+        glyph0 = ["00100101"] + ["01010101"] * 63
+        glyph1 = ["10101010"] * 54 + ["01010101"] * 10
+        fd, path = tempfile.mkstemp(suffix=".mcm")
+        with os.fdopen(fd, "w") as f:
+            f.write("\n".join(["MAX7456"] + glyph0 + glyph1) + "\n")
+        try:
+            g = read_mcm(path)
+        finally:
+            os.remove(path)
+        self.assertEqual(len(g), 2)
+        self.assertEqual(len(g[0]), 12 * 18)
+        self.assertEqual(list(g[0][:5]), [0, 1, 2, 2, 2])
+        self.assertEqual(set(g[1]), {1})

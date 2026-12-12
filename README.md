@@ -36,6 +36,8 @@ GPS for 20 s, comes home, lands on a safehome placed 60 m down the runway, and l
   stuck; compass dead; barometer stuck; rangefinder blind; radio failsafe.
 - **Landing site** (`--site`): safehome 1 and its fixed-wing approach placed ahead of the model, the board's own put
   back after the flight.
+- **INAV's OSD over the simulator** (`--osd`, on in the profiles): the screen INAV sends back in its `MSP_SIMULATOR`
+  replies, drawn over RealFlight's window with INAV's analogue font, on the PAL grid, as the X-Plane plugin draws it.
 - **CSV log** of every frame: what INAV was sent, its outputs, its attitude and its debug values.
 
 ## Requirements
@@ -72,7 +74,13 @@ Program Files) with what INAV needs, and puts the user's own settings back when 
 - lighter graphics for the run (`--rf-graphics fast`: shadows, anti-aliasing, bloom and water effects off): RealFlight
   runs one physics step per frame, so more frames are more states for INAV (about 240 a second here, against 110-160);
 - a virtual game controller when none is connected (`pip install vgamepad`, with the ViGEmBus driver), since
-  RealFlight wants one.
+  RealFlight wants one;
+- its Flight Modes panel (the stabiliser modes of RealFlight's own models) hidden, since it sits under INAV's OSD.
+
+**Chase camera.** After the reset the tool switches RealFlight to its chase camera (`--rf-camera chase`, the default),
+through RealFlight's own View menu, so RealFlight need not have the keyboard focus. Photo fields have no chase camera
+(RealFlight greys every camera type there, the view is the photo's): on those the camera stays at the pilot's
+position. A RealFlight you started yourself gets its camera type back at the end; `--rf-camera keep` leaves it alone.
 
 RealFlight writes its whole settings file when it exits, so the tool changes it only while RealFlight is closed: the
 values it changes are saved to `inavsim-restore.json` next to `RealFlight64.ini`, and put back line by line once
@@ -115,6 +123,21 @@ python -m inavsim realflight --help                          # every option
 
 HITL starts with the first frame and ends when the tool stops (Ctrl-C). With `--plan` or `--rc sim` the board needs
 `receiver_type = SIM (SITL)`.
+
+## OSD
+
+`--osd` (on in the profiles, `--no-osd` turns it off) draws INAV's OSD over RealFlight's window: a click-through window
+that follows RealFlight's, with the PAL grid centred and as tall as the window, in INAV's analogue `bold` font (an INAV
+Configurator's, or downloaded once into `~/.cache/inavsim`; `--osd-font FILE.mcm` for another). It needs PySide6.
+
+- **SITL**: a SITL has no OSD of its own, so `--osd` adds `configs/osd_sitl.txt` to its configuration: `feature OSD`,
+  an MSP DisplayPort on UART3 on the PAL grid, and a layout with home direction and distance, vario, attitude and
+  ground speed. Edit that file for another layout.
+- **HITL**: the board's own OSD, as configured on it, comes back in the same replies.
+
+The battery INAV sees is the simulator's (RealFlight's voltage, and its current with `--current-sensor`). After the
+flight the tool closes INAV's stats page with a pitch-up stick before leaving HITL: drawn once the simulated battery is
+gone, that page divides by zero cells, which stops a SITL on a PC (a flight controller just reads 0 there).
 
 ## Scripted flights
 

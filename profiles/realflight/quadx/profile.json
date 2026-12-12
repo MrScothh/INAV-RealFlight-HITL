@@ -9,7 +9,9 @@
     "config.txt"
   ],
   "options": {
-    "chanmap": "M01-04,M02-01,M03-02,M04-03"
+    "chanmap": "M01-04,M02-01,M03-02,M04-03",
+    "osd": true,
+    "current_sensor": true
   },
   "plan": {
     "hover_climb": 1800,

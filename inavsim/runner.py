@@ -1,10 +1,15 @@
 """The flight loop, the same for every simulator: the simulator's state becomes INAV's sensors, INAV's outputs go back
 to the simulator's model."""
 import csv
+import os
+import socket
 import struct
+import subprocess
+import sys
 import time
 
 from . import cli
+from . import osd as osdmod
 from . import faults as faultmod
 from . import msp
 from . import plans as planmod
@@ -23,7 +28,7 @@ ARMING_FLAGS = {2: "ARMED", 3: "WAS_EVER_ARMED", 4: "SIMULATOR_MODE_HITL", 5: "S
 LOG_COLUMNS = (["t", "physics_t", "phase", "armed", "lat", "lon", "alt_asl", "agl", "airspeed", "groundspeed",
                 "roll", "pitch", "yaw", "ax", "ay", "az", "gx", "gy", "gz", "pressure", "baro_low_m", "new_gps",
                 "range_cm", "faults", "out_roll", "out_pitch", "out_yaw", "out_throttle", "rc_throttle",
-                "inav_roll", "inav_pitch", "inav_yaw"] + ["debug%d" % i for i in range(8)])
+                "inav_roll", "inav_pitch", "inav_yaw"] + ["debug%d" % i for i in range(8)] + ["sim_channels"])
 
 
 class Console:
@@ -69,9 +74,13 @@ def connect(o, log):
         target = sitl.target
     else:
         target = o.tcp or o.port
-    if o.config:
-        lines = [line for path in o.config for line in cli.read_lines(path)]
-        log("CLI: %d lines from %s" % (len(lines), ", ".join(o.config)))
+    configs = list(o.config or [])
+    if o.osd and not o.port:
+        # a flight controller has its own OSD; a SITL needs one configured to have a screen to send
+        configs.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs", "osd_sitl.txt"))
+    if configs:
+        lines = [line for path in configs for line in cli.read_lines(path)]
+        log("CLI: %d lines from %s" % (len(lines), ", ".join(configs)))
         refused = cli.apply(target, lines, o.baud, log)
         if refused and o.strict_config:
             raise SystemExit("the configuration was not taken whole")
@@ -122,6 +131,14 @@ def leave_hitl(link, last_frame, giving_rc, log, wait_s=5.0):
                 if reply and not reply.armed:
                     break
                 time.sleep(0.01)
+            # pitch up closes the OSD's stats page: drawn without the simulated battery, it divides by zero cells,
+            # which kills a SITL
+            last_frame.rc[1] = 2000
+            end = time.monotonic() + 0.5
+            while time.monotonic() < end:
+                link.send(msp.MSP_SIMULATOR, last_frame.encode())
+                link.receive(msp.MSP_SIMULATOR, 0.05)
+                time.sleep(0.01)
         link.send(msp.MSP_SIMULATOR, sf.LEAVE_HITL)
         time.sleep(0.5)
         if is_armed(link):
@@ -141,6 +158,15 @@ def run(backend, o):
     sensors = SensorModel(o)
     backend.start(log)
     log("%s connected" % backend.name)
+    screen = osdmod.Screen()
+    overlay = osd_sock = None
+    last_osd = 0.0
+    if o.osd:
+        font = osdmod.find_font(o.osd_font, log)
+        overlay = subprocess.Popen([sys.executable, "-m", "inavsim.osd_overlay", "--port", str(o.osd_port),
+                                    "--font", font, "--window", getattr(backend, "window_title", "")])
+        osd_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        log("OSD over the %s window (font %s)" % (backend.name, font))
     saved_site = None
     logfile = writer = None
     if o.log:
@@ -234,6 +260,9 @@ def run(backend, o):
                 missed += 1
                 continue
             frames += 1
+            if screen.feed(got[msp.MSP_SIMULATOR][19:]) and osd_sock and now - last_osd >= 0.1:
+                last_osd = now
+                osd_sock.sendto(screen.pack(), ("127.0.0.1", o.osd_port))
             armed = reply.armed
             motor_us = reply.throttle_us
             debug[reply.debug_index] = reply.debug_value
@@ -258,7 +287,8 @@ def run(backend, o):
                                 + ["%.1f" % v for v in frame.gyro_dps]
                                 + ["%.0f" % frame.pressure_pa, "%.2f" % info["baro_low_m"], info["new_gps"],
                                    info["range_cm"], "+".join(active), reply.roll, reply.pitch, reply.yaw,
-                                   reply.throttle, rc[2] if rc else ""] + list(reply.attitude_dd) + debug)
+                                   reply.throttle, rc[2] if rc else ""] + list(reply.attitude_dd) + debug
+                                + [" ".join("%.2f" % c for c in getattr(backend, "last_channels", []))])
             if now - report >= 10:
                 log("%-14s INAV %.0f frames/s (%d missed), %s, %s m over the ground, %.1f m/s"
                     % (phase or ("armed" if armed else "disarmed"), frames / (now - report), missed, backend.stats(),
@@ -289,6 +319,8 @@ def run(backend, o):
                 log("diff not read: %s" % e)
         link.close()
         backend.close()
+        if overlay:
+            overlay.terminate()
         if logfile:
             logfile.close()
         if sitl and not o.keep_sitl:

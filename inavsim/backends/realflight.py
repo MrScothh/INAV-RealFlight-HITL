@@ -161,6 +161,7 @@ def parse_chanmap(text):
 
 class RealFlight:
     name = "RealFlight"
+    window_title = "RealFlight Evolution"
 
     @staticmethod
     def add_arguments(p):
@@ -186,6 +187,9 @@ class RealFlight:
                             "step per frame: more frames, more states for INAV)")
         g.add_argument("--rf-virtual-pad", choices=("auto", "on", "off"), default="auto",
                        help="a virtual game controller (vgamepad) when none is connected: RealFlight wants one")
+        g.add_argument("--rf-camera", choices=("chase", "keep"), default="chase",
+                       help="chase: RealFlight's chase camera where the airport has one (3D airports, not photo "
+                            "fields), put back as it was at the end")
         g.add_argument("--rf-vehicle", help="the model to load (a profile gives its own)")
         g.add_argument("--rf-airport", help="the airport to load (a profile gives its own)")
         g.add_argument("--rf-ini", help="RealFlight's ini, if not in Documents")
@@ -201,6 +205,7 @@ class RealFlight:
         self.ground_since = None
         self.last_seen = self.last_check = 0.0
         self.failed = None
+        self.camera_before = None
         from .rf_session import Session
         self.session = Session(o)
 
@@ -218,6 +223,29 @@ class RealFlight:
             log("the model was lying crashed: put back on its start position")
             FlightAxis(self.o.host).simple("ResetAircraft")
             time.sleep(1.0)
+        if self.o.rf_camera == "chase":
+            self.chase_camera(log)
+
+    def chase_camera(self, log):
+        from .rf_session import camera_menu, menu_command
+        end = time.monotonic() + 5.0
+        while True:
+            cam = camera_menu()
+            if cam is None:
+                log("RealFlight's window not found: the camera stays as it is")
+                return
+            if cam["F3"][2] or time.monotonic() > end:
+                break
+            time.sleep(0.5)
+        if not cam["F3"][2]:
+            # RealFlight greys every camera type on photo fields: their view is the photo's
+            log("RealFlight: a photo field, the camera stays at the pilot's position")
+            return
+        if cam["F3"][1]:
+            return
+        self.camera_before = next((k for k, v in cam.items() if v[1]), None)
+        menu_command(cam["F3"][0])
+        log("RealFlight: chase camera")
 
     def needs(self):
         """(motor outputs every frame, servo outputs per second)"""
@@ -294,6 +322,7 @@ class RealFlight:
         for c in self.reverse:
             channels[c - 1] = 1.0 - channels[c - 1]
         self.pool.set_outputs(channels)
+        self.last_channels = channels
 
     def stats(self):
         with self.pool.lock:
@@ -303,4 +332,10 @@ class RealFlight:
 
     def close(self):
         self.pool.close()
+        if self.camera_before and not self.session.started:
+            # the user's own RealFlight stays open: their camera back
+            from .rf_session import camera_menu, menu_command
+            cam = camera_menu()
+            if cam and self.camera_before in cam:
+                menu_command(cam[self.camera_before][0])
         self.session.stop()

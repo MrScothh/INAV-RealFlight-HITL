@@ -57,7 +57,8 @@ class SimFrame:
 
     def encode(self):
         """Format 3: the extended frame with rangefinder, current and RC."""
-        flags = self.flags | EXTENDED_FLAGS | EXT_BATTERY_VOLTAGE
+        # INAV takes the voltage only with SIMULATE_BATTERY; without it a SITL has no battery, so no cell count
+        flags = self.flags | EXTENDED_FLAGS | EXT_BATTERY_VOLTAGE | SIMULATE_BATTERY
         if self.rc is not None:
             flags |= SIM_RC_INPUT
         out = struct.pack("<BH", 3, flags & 0xFFFF)
