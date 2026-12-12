@@ -330,9 +330,10 @@ class RealFlight:
                       acc_mg=acc, gyro_dps=gyro, vel_ned=(v, -u, w), groundspeed=st.get("groundspeed-MPS", 0.0),
                       course_deg=math.degrees(math.atan2(-u, v)) % 360.0, airspeed=st.get("airspeed-MPS", 0.0),
                       vbat=st.get("batteryVoltage-VOLTS"), current=st.get("batteryCurrentDraw-AMPS"),
-                      # a crash, or a model lying on its side or back (RealFlight does not always call that one)
+                      # a crash, or a model lying on its side or back (RealFlight does not always call that one),
+                      # seen from its first state on
                       crashed=st.get("currentAircraftStatus") == "CAS-CRASHED"
-                      or (resting and abs(st.get("roll-DEG", 0.0)) > 45.0))
+                      or (touching and st.get("groundspeed-MPS", 0.0) < 0.3 and abs(st.get("roll-DEG", 0.0)) > 45.0))
         if resting:
             # it gives a noisy 0.9 g, which keeps INAV's landing detector from seeing the landing, and wheel jitter as
             # rates (1 deg/s on average), which INAV's attitude estimate integrates

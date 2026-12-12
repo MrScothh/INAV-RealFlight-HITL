@@ -303,6 +303,82 @@ class RealFlightParts(unittest.TestCase):
         self.assertEqual(set(rates[306:]), {30.0})      # within 0.5 deg: 6 states of 3.3 ms
         self.assertAlmostEqual(sum(a * a for a in truth.acc_mg) ** 0.5, 1000.0, 3)     # not RealFlight's 0.9 g
 
+    @staticmethod
+    def fed_realflight():
+        """A RealFlight backend fed states from a list; state() makes one, on the ground and still by default."""
+        import argparse
+        from inavsim.backends.realflight import RealFlight
+        p = argparse.ArgumentParser()
+        RealFlight.add_arguments(p)
+        rf = RealFlight(p.parse_args([]))
+        states = []
+
+        class FakePool:
+            def wait_newer(self, t, timeout):
+                return states.pop(0) if states else None
+        rf.pool = FakePool()
+
+        def feed(t, roll=0.0, azimuth=0.0, rate=1.5):
+            states.append({"currentPhysicsTime-SEC": t, "isTouchingGround": "true", "groundspeed-MPS": 0.0,
+                           "roll-DEG": roll, "azimuth-DEG": azimuth, "rollRate-DEGpSEC": rate,
+                           "accelerationBodyAZ-MPS2": -8.8})
+            return rf.wait_state(0.0)
+        return feed
+
+    def test_rest_across_north_and_after_a_reset(self):
+        feed = self.fed_realflight()
+        # still, the azimuth wavering across north
+        rates = [feed(50 + i / 300, azimuth=359.9 if i % 2 else 0.1).gyro_dps[0] for i in range(300)]
+        self.assertEqual(set(rates[100:]), {0.0})
+        # RealFlight reset: its physics time back to 0, the rest counted again from there
+        rates = [feed(i / 300).gyro_dps[0] for i in range(300)]
+        self.assertEqual(rates[0], 1.5)
+        self.assertEqual(set(rates[100:]), {0.0})
+
+    def test_lying_on_its_side_from_the_first_state(self):
+        feed = self.fed_realflight()
+        self.assertTrue(feed(5.0, roll=60.0).crashed)
+        self.assertFalse(self.fed_realflight()(5.0, roll=10.0).crashed)
+
+
+class Feed(unittest.TestCase):
+    def test_stall_sends_the_last_state_standing_still(self):
+        from inavsim import runner
+        states, timeouts, clock = [truth(time=1.0), None, None, truth(time=1.1)], [], [0.0]
+
+        class Backend:
+            def wait_state(self, timeout):
+                timeouts.append(timeout)
+                clock[0] += 0.004 if states[0] is not None else timeout
+                return states.pop(0)
+        feed = runner.StateFeed(Backend(), truth(time=0.9), 0.0)
+        got = [feed.next(lambda: clock[0]) for _ in range(4)]
+        self.assertEqual([stalled for _, stalled in got], [False, True, True, False])
+        self.assertEqual(got[1][0].gyro_dps, (0.0, 0.0, 0.0))
+        self.assertEqual((got[1][0].time, got[3][0].time), (1.0, 1.1))
+        self.assertEqual(timeouts[0], runner.STALL_S)
+
+    def test_a_slower_simulator_is_not_a_stalled_one(self):
+        from inavsim import runner
+        clock, due = [0.0], [0.025]
+
+        class Backend:
+            def wait_state(self, timeout):       # a state every 25 ms, slower than the first threshold of 20
+                if clock[0] + timeout < due[0]:
+                    clock[0] += timeout
+                    return None
+                clock[0] = due[0]
+                due[0] += 0.025
+                return truth()
+        feed = runner.StateFeed(Backend(), truth(), 0.0)
+        got = [feed.next(lambda: clock[0])[1] for _ in range(400)]
+        self.assertTrue(any(got[:10]))
+        self.assertFalse(any(got[-200:]))
+
+    def test_no_new_fix_while_stalled(self):
+        m = SensorModel(options())
+        self.assertFalse(m.base_frame(truth(), 10.0, gps=False).flags & sf.HAS_NEW_GPS_DATA)
+        self.assertTrue(m.base_frame(truth(), 10.0).flags & sf.HAS_NEW_GPS_DATA)
 
 
 class LeaveHitl(unittest.TestCase):
