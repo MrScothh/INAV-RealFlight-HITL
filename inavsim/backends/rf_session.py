@@ -102,6 +102,28 @@ def default_exe():
     return None
 
 
+def flatten_radio(model):
+    """A model's text with its software radio straight: no expo, no low rates. The injected channels go through that
+    radio, and a curve on some outputs only (the quad's motors 1 and 2) makes the motors answer unevenly."""
+    if "[AirplaneSoftwareRadio]" not in model or "[Main]" not in model:
+        return model
+    radio = model[model.index("[AirplaneSoftwareRadio]"):model.index("[Main]")]
+    flat = re.sub(r"^(\s*Expo=FLOAT:)[^\r\n]*", r"\g<1>0.", radio, flags=re.M)
+    flat = re.sub(r"^(\s*ExpoLowRates=FLOAT:)[^\r\n]*", r"\g<1>0.", flat, flags=re.M)
+    flat = re.sub(r"^(\s*LowRates=FLOAT:)(?!0\.\s)[^\r\n]*", r"\g<1>1.", flat, flags=re.M)
+    return model.replace(radio, flat)
+
+
+def even_propellers(model):
+    """A multirotor's propellers of one kind with one reaction torque: ArduPilot's Quadcopter X has motor 1 at
+    BackTorqueFactor 0 and the others at 1, a yaw imbalance no real quad has."""
+    factors = re.findall(r"^\s*BackTorqueFactor=FLOAT:([0-9.]+)", model, re.M)
+    if len(factors) < 3:
+        return model
+    common = max(set(factors), key=factors.count)
+    return re.sub(r"^(\s*BackTorqueFactor=FLOAT:)[0-9.]+", lambda m: m.group(1) + common, model, flags=re.M)
+
+
 class Ini:
     """RealFlight's ini as lines, changed one key at a time with everything else, bytes included, kept."""
 
@@ -388,6 +410,7 @@ class Session:
                             if name.lower().endswith(".rfvehicle"):
                                 body = re.sub(rb"^(UserName=STRING:)[^\r\n]*", lambda m: m.group(1) +
                                               profile["model"].encode("latin-1"), body, count=1, flags=re.M)
+                                body = even_propellers(flatten_radio(body.decode("latin-1"))).encode("latin-1")
                             f.write(body)
             self.log("RealFlight: \"%s\" installed in %s" % (profile["model"], self.vehicles_dir()))
         else:

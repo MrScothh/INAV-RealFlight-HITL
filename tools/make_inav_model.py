@@ -20,6 +20,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from inavsim.backends.rf_session import flatten_radio    # noqa: E402  (the repository's own package)
+
 FUNCTIONS = (("aileron", "aileron"), ("elevator", "elevator"), ("throttle", "throttle"), ("rudder", "rudder"),
              ("retract", "gear"), ("gear", "gear"), ("flap", "flaps"))
 FIXED = {"aileron": 1, "elevator": 2, "throttle": 3, "rudder": 4}
@@ -165,12 +168,7 @@ def main():
     if rudder_id:
         for value in set(re.findall(r"ServoSteer=INT:(\d+)", s)) - {"0"}:
             s = s.replace("ServoSteer=INT:%s" % value, "ServoSteer=INT:%s" % rudder_id)
-    if "[AirplaneSoftwareRadio]" in s and "[Main]" in s:
-        radio = s[s.index("[AirplaneSoftwareRadio]"):s.index("[Main]")]
-        flat = re.sub(r"^(\s*Expo=FLOAT:)[^\r\n]*", r"\g<1>0.", radio, flags=re.M)
-        flat = re.sub(r"^(\s*ExpoLowRates=FLOAT:)[^\r\n]*", r"\g<1>0.", flat, flags=re.M)
-        flat = re.sub(r"^(\s*LowRates=FLOAT:)(?!0\.\s)[^\r\n]*", r"\g<1>1.", flat, flags=re.M)
-        s = s.replace(radio, flat)
+    s = flatten_radio(s)
     # the name RealFlight lists: the copy's own, not the original's
     s = re.sub(r"^(UserName=STRING:)[^\r\n]*", lambda m: m.group(1) + name, s, count=1, flags=re.M)
     s = s.replace("CommentTSTRING=STRING:", "CommentTSTRING=STRING:INAV copy (servos straight on receiver channels "
