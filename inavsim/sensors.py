@@ -58,7 +58,8 @@ class SensorModel:
 
     def base_frame(self, truth, now):
         f = sf.SimFrame()
-        f.flags = sf.ENABLE | sf.MUTE_BEEPER
+        # INAV takes the frame's voltage only with SIMULATE_BATTERY: without it a SITL has no battery (no cells)
+        f.flags = sf.ENABLE | sf.MUTE_BEEPER | sf.SIMULATE_BATTERY
         if now - self.last_gps >= GPS_PERIOD_S:
             self.last_gps = now
             f.flags |= sf.HAS_NEW_GPS_DATA

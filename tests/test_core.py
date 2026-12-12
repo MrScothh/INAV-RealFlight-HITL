@@ -35,6 +35,7 @@ class Frame(unittest.TestCase):
         self.assertEqual(g.vbat_dv, 162)
         self.assertEqual(g.airspeed_cms, 1200)
         self.assertTrue(g.flags & sf.HAS_NEW_GPS_DATA and g.flags & sf.SIM_RC_INPUT)
+        self.assertTrue(g.flags & sf.SIMULATE_BATTERY)          # the simulator's voltage, or INAV has no cells
 
     def test_plugin_format2(self):
         # the X-Plane plugin's frame: format 2, one flag byte, airspeed and the high flag byte
@@ -47,6 +48,12 @@ class Frame(unittest.TestCase):
         self.assertEqual(g.gyro_dps, [1.0, 2.0, 3.0])
         self.assertEqual(g.airspeed_cms, 1234)
         self.assertTrue(g.flags & sf.PITOT_FAILURE)
+
+    def test_plugin_battery_choice_kept(self):
+        # a plugin frame without SIMULATE_BATTERY (its battery emulation off) keeps it off through the tool
+        f = sf.SimFrame(flags=sf.ENABLE)
+        g = sf.SimFrame.decode(sf.SimFrame.decode(f.encode()).encode())
+        self.assertFalse(g.flags & sf.SIMULATE_BATTERY)
 
     def test_reply(self):
         p = struct.pack("<4hBi3h", 10, -20, 30, 200, 3 | 64 | 128, -7, 11, 22, 33)
@@ -108,9 +115,6 @@ class Plans(unittest.TestCase):
             self.assertEqual(len(rc), 8)
             self.assertEqual(rc[4], 2000)             # armed: the switch stays up
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class Proxy(unittest.TestCase):
@@ -227,3 +231,6 @@ class Osd(unittest.TestCase):
         self.assertEqual(len(g[0]), 12 * 18)
         self.assertEqual(list(g[0][:5]), [0, 1, 2, 2, 2])
         self.assertEqual(set(g[1]), {1})
+
+if __name__ == "__main__":
+    unittest.main()

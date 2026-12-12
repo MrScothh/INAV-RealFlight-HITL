@@ -71,7 +71,7 @@ def connect(o, log):
         here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs")
         if configs:
             configs.append(os.path.join(here, "sitl.txt"))
-        if o.osd:
+        if getattr(o, "osd", None):
             # a flight controller has its own OSD; a SITL needs one configured to have a screen to send
             configs.append(os.path.join(here, "osd_sitl.txt"))
     if configs:
