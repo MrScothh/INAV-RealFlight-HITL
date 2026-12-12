@@ -101,14 +101,15 @@ def _build(name, p):
     end_mr = (600, "end", 1500, 1500, 1000, 1500, {})
     after = p["climb_until"]
     if name == "takeoff_rth":
-        return _takeoff(p) + [(after, "rth", 1500, 1500, 1500, 1500, {"rth": True, "gear_up": True}), end_air]
+        # the gear down again for INAV's landing (on a model with gear and flaps on one channel, half flaps too)
+        return _takeoff(p) + [(after, "rth", 1500, 1500, 1500, 1500, {"rth": True}), end_air]
     if name == "takeoff_failsafe":
-        return _takeoff(p) + [(after, "failsafe", 1500, 1500, 1500, 1500, {"failsafe": True, "gear_up": True}), end_air]
+        return _takeoff(p) + [(after, "failsafe", 1500, 1500, 1500, 1500, {"failsafe": True}), end_air]
     if name == "takeoff_circuit":
         return _takeoff(p) + [
             (after - 3, "turn out", 1700, 1450, p["cruise_throttle"], 1500, {"gear_up": True}),
             (after + 5, "cruise", 1500, p["cruise_pitch"], p["cruise_throttle"], 1500, {"gear_up": True}),
-            (after + 30, "rth", 1500, 1500, 1500, 1500, {"rth": True, "gear_up": True}), end_air]
+            (after + 30, "rth", 1500, 1500, 1500, 1500, {"rth": True}), end_air]
     if name == "takeoff_cruise":
         return _takeoff(p) + [(after, "cruise", 1500, p["cruise_pitch"], p["cruise_throttle"], 1500,
                                {"gear_up": True}), end_air]
