@@ -1,4 +1,4 @@
-# INAV-Sim
+# INAV-RealFlight-HITL
 
 Fly INAV on a flight simulator, as **SITL** (INAV's SITL, started and configured by the tool) or **HITL** (a real
 flight controller on USB), with scripted flights, sensor error models and fault injection.
