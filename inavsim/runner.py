@@ -15,6 +15,7 @@ from . import osd as osdmod
 from . import faults as faultmod
 from . import msp
 from . import plans as planmod
+from . import priority
 from . import simframe as sf
 from .sensors import SensorModel
 from .site import restore_site, set_site
@@ -97,7 +98,8 @@ def _connect(o, log, sitl):
         if getattr(o, "osd", None):
             # a flight controller has its own OSD; a SITL needs one configured to have a screen to send
             configs.append(os.path.join(here, "osd_sitl.txt"))
-        if configs:
+        if configs or sitl:
+            # a SITL's own GPS driver, without which it drops the simulated GPS (not on a SITL of yours, unless asked)
             configs.insert(0, os.path.join(here, "sitl.txt"))
     if configs:
         # saved on a flight controller: its own configuration kept first
@@ -208,7 +210,10 @@ def run(backend, o):
     crashed = False
     plan_memo = {"climb_throttle": (o.plan_params or {}).get("climb_throttle", planmod.DEFAULTS["climb_throttle"])}
     try:
+        priority.set_priority(os.getpid())
         link, sitl = connect(o, log)
+        if sitl and not sitl.wsl:
+            priority.raise_all(sitl.pids(), log, "the SITL")
         sensors = SensorModel(o)
         backend.start(log)
         log("%s connected" % backend.name)

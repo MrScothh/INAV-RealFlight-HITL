@@ -2,7 +2,7 @@
 MSP_SIMULATOR, as a flight controller in HITL).
 
 On Windows the SITL can also run as the Linux build inside WSL (--sitl-wsl): the Windows build's main loop is held to
-Windows' 15.6 ms timer (66 Hz), the Linux one runs at INAV's rate. It is reached on the WSL address, since forwarding
+Windows' 15.6 ms timer (64 Hz), the Linux one runs at INAV's rate. It is reached on the WSL address, since forwarding
 of localhost from Windows to WSL is not always on."""
 import os
 import re
@@ -107,6 +107,9 @@ class Sitl:
         while time.monotonic() < end and self._port_open():
             time.sleep(0.1)
         self.wait_ready(wait_s)
+
+    def pids(self):
+        return self._pids()
 
     def _pids(self):
         """Every process of this SITL, its restarts included: the ones started with our eeprom path."""

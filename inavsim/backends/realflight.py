@@ -233,6 +233,7 @@ class RealFlight:
         self.last_seen = self.last_check = 0.0
         self.failed = None
         self.camera_before = None
+        self.priority_before = {}
         from .rf_session import Session
         self.session = Session(o)
 
@@ -250,6 +251,9 @@ class RealFlight:
             log("the model was lying crashed: put back on its start position")
             FlightAxis(self.o.host).simple("ResetAircraft")
             time.sleep(1.0)
+        from .. import priority
+        from .rf_session import realflight_running
+        self.priority_before = priority.raise_all(realflight_running(), log, "RealFlight")
         if self.o.rf_camera == "chase":
             self.chase_camera(log)
 
@@ -364,6 +368,10 @@ class RealFlight:
 
     def close(self):
         self.pool.close()
+        if not self.session.started:
+            # the user's own RealFlight stays open: its priority back
+            from .. import priority
+            priority.restore(self.priority_before)
         if self.camera_before and not self.session.started:
             # the user's own RealFlight stays open: their camera back
             from .rf_session import camera_menu, menu_command
