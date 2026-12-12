@@ -1,10 +1,10 @@
-"""INAV's OSD drawn over the simulator's window: a transparent, click-through window that follows the simulator's
-window and draws the screen inavsim sends it (UDP on localhost) with an INAV analogue OSD font, the grid centred and
-as tall as the window, as INAV's X-Plane plugin draws it.
+"""INAV's OSD drawn over the simulator's window: a transparent, click-through window owned by the simulator's (so it
+stays on it, and only on it), drawing the screen inavsim sends it (UDP on localhost) with an INAV analogue OSD font,
+the grid centred and as tall as the window, as INAV's X-Plane plugin draws it.
 
-    python -m inavsim.osd_overlay --port 5990 --font <INAV analogue font, .mcm> [--window "RealFlight Evolution"]
+    python -m inavsim.osd_overlay --port 5990 --font <INAV analogue font, .mcm> --hwnd <window> [--parent <PID>]
 
-Started by inavsim with --osd; it closes when inavsim stops sending for 5 s."""
+Started by inavsim with --osd; it closes when the parent process ends (or, without one, after 30 s with no data)."""
 import argparse
 import ctypes
 import os
@@ -12,7 +12,7 @@ import socket
 import sys
 import time
 
-from PySide6.QtCore import QRect, Qt, QTimer
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -23,6 +23,29 @@ except ImportError:                      # run as a file
     from inavsim.osd import BLINK, GLYPH_H, GLYPH_W, Screen, read_mcm
 
 COLOURS = (QColor(0, 0, 0).rgba(), QColor(255, 255, 255).rgba(), QColor(0, 0, 0, 0).rgba())
+NO_DATA_S = 30.0
+
+
+class RECT(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+class POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+def win32():
+    """user32 and kernel32 with their signatures: window handles are pointers, too big for a plain int on 64 bit."""
+    from ctypes import wintypes as w
+    u, k = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    for fn, res, args in ((u.IsWindow, w.BOOL, [w.HWND]), (u.IsWindowVisible, w.BOOL, [w.HWND]),
+                          (u.IsIconic, w.BOOL, [w.HWND]), (u.GetClientRect, w.BOOL, [w.HWND, ctypes.POINTER(RECT)]),
+                          (u.ClientToScreen, w.BOOL, [w.HWND, ctypes.POINTER(POINT)]),
+                          (u.SetWindowLongPtrW, ctypes.c_ssize_t, [w.HWND, ctypes.c_int, ctypes.c_ssize_t]),
+                          (k.OpenProcess, w.HANDLE, [w.DWORD, w.BOOL, w.DWORD]),
+                          (k.WaitForSingleObject, w.DWORD, [w.HANDLE, w.DWORD])):
+        fn.restype, fn.argtypes = res, args
+    return u, k
 
 
 def glyph_image(pixels):
@@ -32,35 +55,26 @@ def glyph_image(pixels):
     return img
 
 
-def window_rect(title):
-    """The client area of the first visible top-level window with this title, in physical screen pixels."""
-    if os.name != "nt":
-        return None
-    user32 = ctypes.WinDLL("user32")
-    hwnd = user32.FindWindowW(None, title)
-    if not hwnd or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
-        return None
-
-    class RECT(ctypes.Structure):
-        _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
-
-    class POINT(ctypes.Structure):
-        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-    r = RECT()
-    user32.GetClientRect(hwnd, ctypes.byref(r))
-    p = POINT(0, 0)
-    user32.ClientToScreen(hwnd, ctypes.byref(p))
-    return p.x, p.y, r.right - r.left, r.bottom - r.top
+def to_logical(x, y):
+    """A physical screen point in Qt's coordinates: each screen keeps its top-left, its size is divided by its scale."""
+    for s in QGuiApplication.screens():
+        g, r = s.geometry(), s.devicePixelRatio()
+        if g.x() <= x < g.x() + g.width() * r and g.y() <= y < g.y() + g.height() * r:
+            return QPoint(g.x() + round((x - g.x()) / r), g.y() + round((y - g.y()) / r)), r
+    r = QGuiApplication.primaryScreen().devicePixelRatio()
+    return QPoint(round(x / r), round(y / r)), r
 
 
 class Overlay(QWidget):
-    def __init__(self, port, font, title):
-        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
-                         | Qt.WindowTransparentForInput)
+    def __init__(self, port, font, target, parent_pid):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.Tool | Qt.WindowTransparentForInput)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setWindowTitle("INAV OSD")
-        self.title = title
+        self.user32, self.kernel32 = win32()
+        self.target = target
+        self.parent_process = self.kernel32.OpenProcess(0x00100000, False, parent_pid) if parent_pid else None
+        self.owned = False
         self.glyphs = [glyph_image(g) for g in read_mcm(font)]
         self.scaled = {}                 # character -> pixmap at the current cell size
         self.cell = None
@@ -71,7 +85,6 @@ class Overlay(QWidget):
         self.chars = []
         self.last_data = time.monotonic()
         self.blink_on = True
-        self.setGeometry(100, 100, 960, 540)
         t = QTimer(self)
         t.timeout.connect(self.tick)
         t.start(50)
@@ -83,6 +96,16 @@ class Overlay(QWidget):
         self.blink_on = not self.blink_on
         self.update()
 
+    def target_rect(self):
+        """The simulator window's client area in physical pixels; None when it is gone, hidden or minimised."""
+        u, h = self.user32, self.target
+        if not h or not u.IsWindow(h) or not u.IsWindowVisible(h) or u.IsIconic(h):
+            return None
+        r, p = RECT(), POINT(0, 0)
+        u.GetClientRect(h, ctypes.byref(r))
+        u.ClientToScreen(h, ctypes.byref(p))
+        return p.x, p.y, r.right - r.left, r.bottom - r.top
+
     def tick(self):
         while True:
             try:
@@ -92,34 +115,50 @@ class Overlay(QWidget):
             self.rows, self.cols, self.chars = Screen.unpack(data)
             self.last_data = time.monotonic()
             self.update()
-        if time.monotonic() - self.last_data > 5.0:
+        if self.parent_process:
+            if self.kernel32.WaitForSingleObject(self.parent_process, 0) == 0:     # WAIT_OBJECT_0: it has ended
+                QApplication.quit()
+                return
+        elif time.monotonic() - self.last_data > NO_DATA_S:
             QApplication.quit()
             return
-        rect = window_rect(self.title)
-        if rect:
-            # the target's rectangle is in physical pixels; Qt places windows in logical ones
-            ratio = (QGuiApplication.screenAt(self.geometry().center()) or QGuiApplication.primaryScreen()).devicePixelRatio()
-            x, y, w, h = (round(v / ratio) for v in rect)
-            if self.geometry() != QRect(x, y, w, h):
-                self.setGeometry(x, y, w, h)
-            if not self.isVisible():
-                self.show()
+        rect = self.target_rect()
+        if rect is None:
+            if self.isVisible():
+                self.hide()
+            return
+        x, y, w, h = rect
+        top_left, ratio = to_logical(x, y)
+        geometry = QRect(top_left.x(), top_left.y(), round(w / ratio), round(h / ratio))
+        if self.geometry() != geometry:
+            self.setGeometry(geometry)
+        if not self.isVisible():
+            self.show()
+            if not self.owned:
+                # owned by the simulator's window: above it, never above other applications, minimised with it
+                self.user32.SetWindowLongPtrW(int(self.winId()), -8, self.target)       # GWLP_HWNDPARENT
+                self.owned = True
 
-    def glyph(self, c, w, h):
-        if self.cell != (w, h):
-            self.cell, self.scaled = (w, h), {}
+    def glyph(self, c, w, h, dpr):
+        if self.cell != (w, h, dpr):
+            self.cell, self.scaled = (w, h, dpr), {}
         pm = self.scaled.get(c)
         if pm is None:
-            # blocky to a whole multiple first, then smoothed to the cell: sharp edges without jagged steps
-            k = max(1, h // GLYPH_H)
+            # built at the screen's own pixels, else Qt stretches it and it blurs at 125-150 %; blocky to a whole
+            # multiple first, then smoothed to the cell: sharp edges without jagged steps
+            pw, ph = round(w * dpr), round(h * dpr)
+            k = max(1, ph // GLYPH_H)
             img = self.glyphs[c].scaled(GLYPH_W * k, GLYPH_H * k, Qt.IgnoreAspectRatio, Qt.FastTransformation)
-            pm = self.scaled[c] = QPixmap.fromImage(img.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+            pm = QPixmap.fromImage(img.scaled(pw, ph, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+            pm.setDevicePixelRatio(dpr)
+            self.scaled[c] = pm
         return pm
 
     def paintEvent(self, _):
         if not self.rows or not self.cols:
             return
         p = QPainter(self)
+        dpr = self.devicePixelRatioF()
         # the grid as large as fits, with the font's 2:3 cells, centred
         scale = min(self.width() / (self.cols * GLYPH_W), self.height() / (self.rows * GLYPH_H))
         cw, ch = int(GLYPH_W * scale), int(GLYPH_H * scale)
@@ -130,7 +169,7 @@ class Overlay(QWidget):
             if c in (0, 32) or c >= len(self.glyphs) or (v & BLINK and not self.blink_on):
                 continue
             r, col = divmod(i, self.cols)
-            p.drawPixmap(ox + col * cw, oy + r * ch, self.glyph(c, cw, ch))
+            p.drawPixmap(ox + col * cw, oy + r * ch, self.glyph(c, cw, ch, dpr))
         p.end()
 
 
@@ -138,12 +177,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=5990)
     ap.add_argument("--font", required=True, help="INAV analogue OSD font (.mcm)")
-    ap.add_argument("--window", default="RealFlight Evolution", help="title of the window to draw over")
+    ap.add_argument("--hwnd", type=int, required=True, help="the window to draw over")
+    ap.add_argument("--parent", type=int, help="quit when this process ends")
     o = ap.parse_args()
+    if os.name != "nt":
+        raise SystemExit("the OSD window follows a Windows window: Windows only")
     app = QApplication(sys.argv)
-    w = Overlay(o.port, o.font, o.window)
-    w.show()
-    sys.exit(app.exec())
+    overlay = Overlay(o.port, o.font, o.hwnd, o.parent)
+    sys.exit(app.exec() if overlay else 1)
 
 
 if __name__ == "__main__":

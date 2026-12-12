@@ -12,9 +12,15 @@ import sys
 import time
 
 
-def to_wsl_path(path):
-    """D:/a/b or D:\\a\\b as WSL sees it: /mnt/d/a/b."""
+def to_wsl_path(path, distro=None):
+    """D:/a/b or D:\\a\\b as WSL sees it: its own wslpath when a distribution is given (drives need not be under
+    /mnt), else /mnt/d/a/b."""
     path = os.path.abspath(path).replace("\\", "/")
+    if distro:
+        r = subprocess.run(["wsl.exe", "-d", distro, "--exec", "wslpath", "-a", path], capture_output=True, text=True,
+                           timeout=30)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
     m = re.match(r"([A-Za-z]):/(.*)", path)
     return "/mnt/%s/%s" % (m.group(1).lower(), m.group(2)) if m else path
 
@@ -27,8 +33,9 @@ class Sitl:
         self.log = log
         self.wsl = wsl
         eeprom = os.path.join(self.workdir, "eeprom.bin")
-        self.eeprom = to_wsl_path(eeprom) if wsl else eeprom.replace("\\", "/")
+        self.eeprom = to_wsl_path(eeprom, wsl) if wsl else eeprom.replace("\\", "/")
         self.host = "127.0.0.1"
+        self.hosts = ["127.0.0.1"]
         self.proc = None
         self.out = None
 
@@ -49,8 +56,11 @@ class Sitl:
             r = self._wsl("hostname", "-I")
             if r.returncode != 0 or not r.stdout.split():
                 sys.exit("WSL distribution %s does not answer: wsl.exe -l -v lists them" % self.wsl)
-            self.host = r.stdout.split()[0]
-            cmd = ["wsl.exe", "-d", self.wsl, "--cd", to_wsl_path(self.workdir), "--exec", to_wsl_path(self.exe)] + args
+            # localhost forwarding may be off, and the distribution may have other addresses (docker): the SITL's is
+            # the one it answers on
+            self.hosts = ["127.0.0.1"] + r.stdout.split()
+            cmd = ["wsl.exe", "-d", self.wsl, "--cd", to_wsl_path(self.workdir, self.wsl), "--exec",
+                   to_wsl_path(self.exe, self.wsl)] + args
         else:
             cmd = [self.exe] + args
         left = self._pids()
@@ -71,11 +81,14 @@ class Sitl:
                                                  self.target, self.eeprom))
 
     def _port_open(self):
-        try:
-            socket.create_connection((self.host, self.port), timeout=0.3).close()
-            return True
-        except OSError:
-            return False
+        for host in [self.host] + [h for h in self.hosts if h != self.host]:
+            try:
+                socket.create_connection((host, self.port), timeout=0.3).close()
+                self.host = host
+                return True
+            except OSError:
+                pass
+        return False
 
     def wait_ready(self, wait_s=20.0):
         end = time.monotonic() + wait_s
@@ -109,16 +122,19 @@ class Sitl:
                   "$_.ProcessId -ne $PID -and $_.Name -notmatch '^(powershell|python|pwsh)' } | "
                   "ForEach-Object { $_.ProcessId }; "
                   "$b = Get-NetTCPConnection -State Listen -LocalPort %d -ErrorAction SilentlyContinue | "
-                  "ForEach-Object { $_.OwningProcess }; @($a) + @($b) | Sort-Object -Unique"
-                  % (key.replace("'", "''"), self.port))
+                  "ForEach-Object { $_.OwningProcess } | Where-Object { "
+                  "(Get-CimInstance Win32_Process -Filter \"ProcessId=$_\").ExecutablePath -eq '%s' }; "
+                  "@($a) + @($b) | Sort-Object -Unique"
+                  % (key.replace("'", "''"), self.port, self.exe.replace("'", "''")))
             r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True)
             pids = [int(p) for p in r.stdout.split() if p.isdigit() and int(p) > 4]
         else:
             for p in os.listdir("/proc"):
                 if p.isdigit():
                     try:
-                        if key.encode() in open("/proc/%s/cmdline" % p, "rb").read():
-                            pids.append(int(p))
+                        with open("/proc/%s/cmdline" % p, "rb") as f:
+                            if key.encode() in f.read():
+                                pids.append(int(p))
                     except OSError:
                         pass
         return [p for p in pids if p != os.getpid()]

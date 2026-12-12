@@ -70,9 +70,10 @@ Keep INAV's default rates until AUTO TUNE has run: lower rates make a weak eleva
 does not rotate.
 
 **b. AUTO TUNE.** `--config configs/autotune_airplane.txt --plan autotune --save-diff tune.txt`: the plan climbs, then
-gives sharp full-stick inputs one axis at a time in HORIZON with AUTO TUNE on, comes home and lands. Copy what
-`tune.txt` holds for `fw_ff_*`, `roll_rate`, `pitch_rate` and `yaw_rate` into `config.txt`. AUTO TUNE never touches P
-and I: if `flight_report.py` shows oscillation on an axis (the `osc` columns), lower that axis' P.
+gives sharp full-stick inputs one axis at a time in ANGLE with AUTO TUNE on, comes home and lands. Copy what
+`tune.txt` holds for `fw_ff_*` into `config.txt` (the rates stay as they are: the config sets
+`fw_autotune_rate_adjustment = FIXED`). AUTO TUNE never touches P and I: if `flight_report.py` shows oscillation on an
+axis (the `osc` columns), lower that axis' P.
 
 **c. Cruise.** In the `takeoff_cruise` flight, the throttle that holds height at the speed you want is
 `nav_fw_cruise_thr`; set `nav_fw_min_thr`, `nav_fw_max_thr` and `tpa_breakpoint` around it.

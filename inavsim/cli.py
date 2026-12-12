@@ -8,12 +8,8 @@ ERROR_MARKERS = ("Invalid", "invalid", "ERROR", "Unknown command", "Parse error"
 
 def read_lines(path):
     """The commands of a CLI file: blank lines and # comments dropped."""
-    out = []
-    for line in open(path, encoding="utf-8"):
-        line = line.strip()
-        if line and not line.startswith("#"):
-            out.append(line)
-    return out
+    with open(path, encoding="utf-8") as f:
+        return [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
 
 
 def _until_prompt(link, wait_s):
@@ -35,10 +31,16 @@ def _enter(link):
     _until_prompt(link, 1.0)
 
 
-def run(link, lines, log=print, save=True):
-    """Sends lines on an open link, then saves; returns the lines INAV refused, with its message."""
+def run(link, lines, log=print, save=True, backup=None):
+    """Sends lines on an open link, then saves; returns the lines INAV refused, with its message. With backup, the
+    board's 'diff all' goes to that file first, in the same session."""
     refused = []
     _enter(link)
+    if backup:
+        link.write(b"diff all\r\n")
+        text = _until_prompt(link, 10.0).splitlines()[1:]
+        with open(backup, "w", encoding="utf-8") as f:
+            f.write("\n".join(line.rstrip() for line in text if line.strip() not in ("#", "# ")) + "\n")
     for line in lines:
         if line.lower() in ("save", "exit", "defaults"):
             continue
@@ -55,10 +57,10 @@ def run(link, lines, log=print, save=True):
     return refused
 
 
-def apply(target, lines, baud=115200, log=print):
+def apply(target, lines, baud=115200, log=print, backup=None):
     link = Link(target, baud)
     try:
-        return run(link, lines, log)
+        return run(link, lines, log, backup=backup)
     finally:
         link.close()
 

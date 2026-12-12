@@ -1,4 +1,5 @@
 """The simulator's state as INAV's sensors, with error models and faults on top."""
+import collections
 import math
 import random
 from dataclasses import dataclass
@@ -50,7 +51,7 @@ class SensorModel:
         self.rng = random.Random(opts.seed)
         self.mag_north = None
         self.last_gps = -1.0
-        self.gps_queue = []
+        self.gps_queue = collections.deque()
         self.gps_out = None
         self.frozen = {}
         self.baro_noise = 0.0
@@ -101,11 +102,13 @@ class SensorModel:
         gps = (f.gps_fix, f.gps_sats, f.lat, f.lon, f.alt_cm, f.groundspeed_cms, f.course_dd, f.vel_ned_cms)
         if "gps_frozen" in faults:
             gps = self.frozen.setdefault("gps", gps)
+        else:
+            self.frozen.pop("gps", None)        # a later freeze holds its own moment, not this one's
         if o.gps_delay > 0:
             self.gps_queue.append((now, gps, new_gps))
             new_gps = False
             while self.gps_queue and self.gps_queue[0][0] <= now - o.gps_delay:
-                _, self.gps_out, n = self.gps_queue.pop(0)
+                _, self.gps_out, n = self.gps_queue.popleft()
                 new_gps = new_gps or n
             gps = self.gps_out or gps
         (f.gps_fix, f.gps_sats, f.lat, f.lon, f.alt_cm, f.groundspeed_cms, f.course_dd, f.vel_ned_cms) = gps
@@ -138,13 +141,16 @@ class SensorModel:
             k = math.exp(-dt / o.baro_noise[1])
             self.baro_noise = k * self.baro_noise + math.sqrt(1.0 - k * k) * o.baro_noise[0] * self.rng.gauss(0, 1)
             low_m += self.baro_noise
-        alt_m = truth.alt_asl if truth else f.alt_cm / 100.0
-        pa_per_m = geo.isa_pressure(alt_m) - geo.isa_pressure(alt_m + 1.0)
-        f.pressure_pa += low_m * pa_per_m
-        if o.sensor_noise:
-            f.pressure_pa += self.rng.gauss(0, BARO_NOISE_M) * pa_per_m
+        if low_m or o.sensor_noise:
+            alt_m = truth.alt_asl if truth else f.alt_cm / 100.0
+            pa_per_m = geo.isa_pressure(alt_m) - geo.isa_pressure(alt_m + 1.0)
+            f.pressure_pa += low_m * pa_per_m
+            if o.sensor_noise:
+                f.pressure_pa += self.rng.gauss(0, BARO_NOISE_M) * pa_per_m
         if "baro_stuck" in faults:
             f.pressure_pa = self.frozen.setdefault("baro", f.pressure_pa)
+        else:
+            self.frozen.pop("baro", None)
         info["baro_low_m"] = low_m
 
         # compass: rotated, noisy, disturbed by the motor current

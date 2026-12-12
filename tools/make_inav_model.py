@@ -119,7 +119,8 @@ def main():
     ap.add_argument("--report", action="store_true", help="only list the servos and their channels")
     args = ap.parse_args()
     src = args.model
-    s = open(src, "rb").read().decode("latin-1")
+    with open(src, "rb") as f:
+        s = f.read().decode("latin-1")
     rows = servos(s)
     outs = radio_outputs(s)
     if args.report:

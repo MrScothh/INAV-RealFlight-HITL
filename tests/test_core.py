@@ -232,5 +232,75 @@ class Osd(unittest.TestCase):
         self.assertEqual(list(g[0][:5]), [0, 1, 2, 2, 2])
         self.assertEqual(set(g[1]), {1})
 
+
+class RealFlightParts(unittest.TestCase):
+    def test_ini_changes_keep_everything_else(self):
+        import os
+        import tempfile
+        from inavsim.backends.rf_session import Ini
+        fd, path = tempfile.mkstemp(suffix=".ini")
+        with os.fdopen(fd, "wb") as f:
+            f.write(b"[Main]\r\nA=INT:1\r\nB=STRING:\xe8\r\n\r\n[Pad]\r\nX=INT:2\r\n")
+        try:
+            ini = Ini(path)
+            ini.set("Main", "A", "INT:5")
+            ini.set("Main", "C", "BOOL:No")          # new key, its section exists
+            ini.set("Other", "D", "INT:7")           # new section
+            ini.delete("Main", "B")
+            ini.drop_section("Pad")
+            ini.save()
+            raw = open(path, "rb").read()
+            self.assertEqual(raw, b"[Main]\r\nC=BOOL:No\r\nA=INT:5\r\n\r\n[Other]\r\nD=INT:7")
+            self.assertIsNone(Ini(path).get("Main", "B"))
+            self.assertFalse(os.path.exists(path + ".inavsim"))
+        finally:
+            os.remove(path)
+
+    def test_chanmap_and_outputs(self):
+        import argparse
+        from inavsim.backends.realflight import RealFlight, parse_chanmap
+        self.assertEqual(parse_chanmap("M01-03,S01-01"), [("M", 0, 2), ("S", 1, 0)])
+        with self.assertRaises(SystemExit):
+            parse_chanmap("M01-13")
+        p = argparse.ArgumentParser()
+        RealFlight.add_arguments(p)
+        o = p.parse_args(["--chanmap", "M01-03,S01-01,S02-02", "--reverse", "2"])
+        rf = RealFlight(o)
+        rf.set_outputs(None, [1500], [1000, 1250, 2000])
+        self.assertEqual(rf.pool.outputs[:3], [0.25, 0.0, 0.5])     # channel 2 reversed: 1 - 1.0
+        with self.assertRaises(SystemExit):
+            RealFlight(p.parse_args(["--reverse", "13"]))
+
+
+
+class LeaveHitl(unittest.TestCase):
+    def test_disarms_closes_stats_and_leaves(self):
+        from inavsim import msp, runner
+        from inavsim import simframe as sf
+
+        class FakeLink:
+            def __init__(self):
+                self.sent = []
+
+            def send(self, cmd, payload=b""):
+                self.sent.append((cmd, payload))
+
+            def receive(self, cmd, wait_s):
+                # INAV's reply: disarmed (attitude and the rest zero)
+                return bytes(19) if cmd == msp.MSP_SIMULATOR else None
+
+            def request(self, cmd, payload=b"", wait_s=0.5):
+                self.send(cmd, payload)
+                return struct.pack("<HHHHI", 0, 0, 0, 0, 0)         # MSP2_INAV_STATUS: not armed
+
+        link = FakeLink()
+        frame = sf.SimFrame(flags=sf.ENABLE)
+        frame.rc = [1500] * 8
+        runner.leave_hitl(link, frame, True, lambda text: None, wait_s=0.2)
+        sims = [p for c, p in link.sent if c == msp.MSP_SIMULATOR]
+        self.assertEqual(sims[-1], sf.LEAVE_HITL)
+        self.assertTrue(any(sf.SimFrame.decode(p).rc[1] == 2000 for p in sims[:-1]))     # pitch up: stats closed
+        self.assertIn(msp.MSP2_INAV_STATUS, [c for c, _ in link.sent])
+
 if __name__ == "__main__":
     unittest.main()

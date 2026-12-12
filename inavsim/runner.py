@@ -1,7 +1,9 @@
 """The flight loop, the same for every simulator: the simulator's state becomes INAV's sensors, INAV's outputs go back
 to the simulator's model."""
 import csv
+import importlib.util
 import os
+import signal
 import socket
 import struct
 import subprocess
@@ -53,6 +55,22 @@ def wait_boot(link, log, up_s=4.0, wait_s=20.0):
     return False
 
 
+def wait_calibrated(link, log, up_s=15.0):
+    """A flight controller: its boot calibrations finished before HITL starts. In HITL INAV skips the gyro, baro,
+    accelerometer and compass updates, so a calibration still running then never ends (SENSORS_CALIBRATING for good).
+    Waits until INAV has been up for up_s at most: past that what is left (gravity on a board not level) finishes on
+    the simulator's data."""
+    while True:
+        st = link.request(msp.MSP2_INAV_STATUS, b"", 0.5)
+        if st and len(st) >= 13 and not struct.unpack_from("<I", st, 9)[0] & (1 << 9):
+            return True
+        d = link.request(msp.MSP2_INAV_MISC2, b"", 0.5)
+        if not d or len(d) < 4 or struct.unpack_from("<I", d)[0] >= up_s:
+            log("INAV still calibrating %.0f s after its start: HITL begins anyway" % up_s)
+            return False
+        time.sleep(0.2)
+
+
 ARM_TIMEOUT_S = 60.0
 FEATURE_GPS = 1 << 7
 
@@ -63,21 +81,32 @@ def connect(o, log):
     if o.sitl:
         sitl = Sitl(o.sitl, o.sitl_dir, o.sitl_port, log, o.sitl_wsl)
         sitl.start()
-        target = sitl.target
-    else:
-        target = o.tcp or o.port
+    try:
+        return _connect(o, log, sitl)
+    except BaseException:
+        if sitl and not o.keep_sitl:
+            sitl.stop()
+        raise
+
+
+def _connect(o, log, sitl):
+    target = sitl.target if sitl else (o.tcp or o.port)
     configs = list(o.config or [])
     if not o.port:
         here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs")
-        if configs:
-            configs.append(os.path.join(here, "sitl.txt"))
         if getattr(o, "osd", None):
             # a flight controller has its own OSD; a SITL needs one configured to have a screen to send
             configs.append(os.path.join(here, "osd_sitl.txt"))
+        if configs:
+            configs.insert(0, os.path.join(here, "sitl.txt"))
     if configs:
+        # saved on a flight controller: its own configuration kept first
+        backup = "inav_diff_before_%s.txt" % time.strftime("%Y%m%d_%H%M%S") if o.port else None
         lines = [line for path in configs for line in cli.read_lines(path)]
         log("CLI: %d lines from %s" % (len(lines), ", ".join(configs)))
-        refused = cli.apply(target, lines, o.baud, log)
+        refused = cli.apply(target, lines, o.baud, log, backup)
+        if backup:
+            log("the board's own configuration is in %s: paste it in INAV's CLI, then save, to put it back" % backup)
         if refused and o.strict_config:
             raise SystemExit("the configuration was not taken whole")
         if sitl:
@@ -94,6 +123,8 @@ def connect(o, log):
                 raise
             time.sleep(0.5)
     wait_boot(link, log)
+    if o.port:
+        wait_calibrated(link, log)
     st = link.request(msp.MSP2_INAV_STATUS, b"", 1.0)
     if st and len(st) >= 2:
         cycle = struct.unpack_from("<H", st)[0]
@@ -147,25 +178,20 @@ def run(backend, o):
     log = Console(o.quiet)
     plan = planmod.build(o.plan, o.plan_params) if o.plan else None
     schedule = faultmod.Schedule(faultmod.parse(o.fault))
-    link, sitl = connect(o, log)
-    sensors = SensorModel(o)
-    backend.start(log)
-    log("%s connected" % backend.name)
-    screen = osdmod.Screen()
-    overlay = osd_sock = None
-    last_osd = 0.0
+    font = None
     if o.osd:
-        font = osdmod.find_font(o.osd_font, log)
-        overlay = subprocess.Popen([sys.executable, "-m", "inavsim.osd_overlay", "--port", str(o.osd_port),
-                                    "--font", font, "--window", getattr(backend, "window_title", "")])
-        osd_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        log("OSD over the %s window (font %s)" % (backend.name, font))
-    saved_site = None
+        if importlib.util.find_spec("PySide6") is None:
+            log("OSD: PySide6 is not installed (pip install PySide6): no OSD this time")
+        else:
+            font = osdmod.find_font(o.osd_font, log)
     logfile = writer = None
     if o.log:
         logfile = open(o.log, "w", newline="")
         writer = csv.writer(logfile)
         writer.writerow(LOG_COLUMNS)
+    link = sitl = overlay = osd_sock = saved_site = frame = None
+    screen = osdmod.Screen()
+    last_osd = 0.0
 
     reply = None
     motor_us = 1000
@@ -182,6 +208,20 @@ def run(backend, o):
     crashed = False
     plan_memo = {"climb_throttle": (o.plan_params or {}).get("climb_throttle", planmod.DEFAULTS["climb_throttle"])}
     try:
+        link, sitl = connect(o, log)
+        sensors = SensorModel(o)
+        backend.start(log)
+        log("%s connected" % backend.name)
+        need_motors, servo_hz = backend.needs()
+        hwnd = backend.window_handle() if font else None
+        if font and not hwnd:
+            log("OSD: %s's window not found, no OSD this time" % backend.name)
+        elif font:
+            overlay = subprocess.Popen([sys.executable, "-m", "inavsim.osd_overlay", "--port", str(o.osd_port),
+                                        "--font", font, "--hwnd", str(hwnd), "--parent", str(os.getpid())])
+            osd_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            log("OSD over the %s window (font %s)" % (backend.name, font))
+        t0 = report = last_state = time.monotonic()
         truth = backend.wait_state(5.0)
         if truth is None:
             raise SystemExit("no state from %s" % backend.name)
@@ -230,16 +270,18 @@ def run(backend, o):
             if radio_lost or "failsafe" in active:
                 frame.flags |= sf.FAILSAFE_TRIGGERED
             wanted = {msp.MSP_SIMULATOR}
-            link.send(msp.MSP_SIMULATOR, frame.encode())
-            need_motors, servo_hz = backend.needs()
-            if need_motors:
-                link.send(msp.MSP_MOTOR)
-                wanted.add(msp.MSP_MOTOR)
-            if servo_hz and (servo_hz >= 1000 or now - last_servo >= 1.0 / servo_hz):
-                last_servo = now
-                link.send(msp.MSP_SERVO)
-                wanted.add(msp.MSP_SERVO)
             try:
+                # a reply that came late would pass for this frame's, and every frame after would be one behind
+                link.drain()
+                out = msp.request_v2(msp.MSP_SIMULATOR, frame.encode())
+                if need_motors:
+                    out += msp.request_v2(msp.MSP_MOTOR)
+                    wanted.add(msp.MSP_MOTOR)
+                if servo_hz and (servo_hz >= 1000 or now - last_servo >= 1.0 / servo_hz):
+                    last_servo = now
+                    out += msp.request_v2(msp.MSP_SERVO)
+                    wanted.add(msp.MSP_SERVO)
+                link.write(out)                 # one write, one TCP segment
                 got = link.receive_many(wanted, 0.05)
             except (OSError, ConnectionError) as e:
                 log("INAV connection lost: %s" % e)
@@ -253,7 +295,7 @@ def run(backend, o):
                 missed += 1
                 continue
             frames += 1
-            if screen.feed(got[msp.MSP_SIMULATOR][19:]) and osd_sock and now - last_osd >= 0.1:
+            if osd_sock and screen.feed(got[msp.MSP_SIMULATOR][19:]) and now - last_osd >= 0.1:
                 last_osd = now
                 osd_sock.sendto(screen.pack(), ("127.0.0.1", o.osd_port))
             armed = reply.armed
@@ -290,7 +332,7 @@ def run(backend, o):
                                    info["range_cm"], "+".join(active), reply.roll, reply.pitch, reply.yaw,
                                    reply.throttle, rc[2] if rc else ""] + list(reply.attitude_dd) + debug
                                 + [" ".join("%.2f" % c for c in getattr(backend, "last_channels", []))])
-            if now - report >= 10:
+            if now - report >= 10 and not o.quiet:
                 log("%-14s INAV %.0f frames/s (%d missed), %s, %s m over the ground, %.1f m/s"
                     % (phase or ("armed" if armed else "disarmed"), frames / (now - report), missed, backend.stats(),
                        "?" if truth.agl is None else "%.1f" % truth.agl,
@@ -303,27 +345,41 @@ def run(backend, o):
     except KeyboardInterrupt:
         log("stopped")
     finally:
-        last = frame if "frame" in locals() else None
-        leave_hitl(link, last, giving_rc=bool(plan) or o.rc == "sim", log=log)
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            _cleanup(o, log, backend, link, sitl, frame, plan, saved_site, overlay, logfile)
+        finally:
+            signal.signal(signal.SIGINT, previous)
+    return 2 if crashed else 0
+
+
+def _step(log, what, fn, *args):
+    try:
+        fn(*args)
+    except Exception as e:          # one failing step must not keep the others from running
+        log("%s: %s" % (what, e))
+
+
+def _cleanup(o, log, backend, link, sitl, frame, plan, saved_site, overlay, logfile):
+    if link:
+        _step(log, "leaving HITL", leave_hitl, link, frame, bool(plan) or o.rc == "sim", log)
         if saved_site:
-            try:
-                restore_site(link, saved_site, log)
-            except OSError as e:
-                log("site: could not put the board's own back (%s): set safehome 1 and its approach again" % e)
+            _step(log, "site: could not put the board's own back, set safehome 1 and its approach again",
+                  restore_site, link, saved_site, log)
         if o.save_diff:
             # last: the save restarts the board
-            try:
-                with open(o.save_diff, "w", encoding="utf-8") as f:
-                    f.write(cli.diff(link, "diff"))
-                log("diff saved in %s (and on the board)" % o.save_diff)
-            except (OSError, ConnectionError) as e:
-                log("diff not read: %s" % e)
-        link.close()
-        backend.close()
-        if overlay:
-            overlay.terminate()
-        if logfile:
-            logfile.close()
-        if sitl and not o.keep_sitl:
-            sitl.stop()
-    return 2 if crashed else 0
+            _step(log, "diff not read", _save_diff, link, o.save_diff, log)
+        _step(log, "closing INAV's link", link.close)
+    _step(log, "closing %s" % backend.name, backend.close)
+    if overlay:
+        _step(log, "closing the OSD", overlay.terminate)
+    if logfile:
+        _step(log, "closing the log", logfile.close)
+    if sitl and not o.keep_sitl:
+        _step(log, "stopping the SITL", sitl.stop)
+
+
+def _save_diff(link, path, log):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(cli.diff(link, "diff"))
+    log("diff saved in %s (and on the board)" % path)

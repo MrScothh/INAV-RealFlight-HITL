@@ -1,4 +1,5 @@
 """MSP v2 to INAV: a flight controller on a serial port (HITL) or INAV's SITL over TCP."""
+import select
 import socket
 import struct
 import time
@@ -7,7 +8,6 @@ MSP_STATUS = 101
 MSP_FEATURE = 36
 MSP_SERVO = 103
 MSP_MOTOR = 104
-MSP_EEPROM_WRITE = 250
 MSP2_INAV_STATUS = 0x2000
 MSP2_INAV_MISC2 = 0x203A
 MSP_SIMULATOR = 0x201F
@@ -17,12 +17,23 @@ MSP2_INAV_FW_APPROACH = 0x204A
 MSP2_INAV_SET_FW_APPROACH = 0x204B
 
 
+def _crc_table():
+    table = []
+    for i in range(256):
+        crc = i
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0xD5) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+        table.append(crc)
+    return bytes(table)
+
+
+CRC_TABLE = _crc_table()
+
+
 def crc8_dvb_s2(data):
     crc = 0
     for b in data:
-        crc ^= b
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0xD5) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+        crc = CRC_TABLE[crc ^ b]
     return crc
 
 
@@ -65,8 +76,7 @@ class Link:
         return data
 
     def send(self, cmd, payload=b""):
-        head = struct.pack("<BHH", 0, cmd, len(payload)) + payload
-        self.write(b"$X<" + head + bytes([crc8_dvb_s2(head)]))
+        self.write(request_v2(cmd, payload))
 
     def _frames(self):
         """Complete MSPv2 replies in the buffer: (cmd, payload)."""
@@ -89,6 +99,12 @@ class Link:
             if ok:
                 yield code, frame[5:]
 
+    def drain(self):
+        """Drop the replies already waiting (a late one would pass for the next request's)."""
+        self.buf += self.read()
+        for _ in self._frames():
+            pass
+
     def receive_many(self, cmds, wait_s):
         """The replies to cmds (a set of command ids) that arrive within wait_s: {cmd: payload}."""
         got = {}
@@ -98,9 +114,13 @@ class Link:
             for code, payload in self._frames():
                 if code in cmds:
                     got[code] = payload
-            if len(got) == len(cmds) or time.monotonic() > end:
+            left = end - time.monotonic()
+            if len(got) == len(cmds) or left <= 0:
                 return got
-            time.sleep(0.0002)
+            if self.sock is not None:
+                select.select([self.sock], [], [], left)      # woken by the reply, not by polling
+            else:
+                time.sleep(0.0002)
 
     def receive(self, cmd, wait_s):
         """The payload of the next reply to cmd, or None after wait_s."""
@@ -118,6 +138,12 @@ class Link:
                 self.sock.close()
         except OSError:
             pass
+
+
+def request_v2(cmd, payload=b""):
+    """One MSPv2 request, as bytes (several can go in one write)."""
+    head = struct.pack("<BHH", 0, cmd, len(payload)) + payload
+    return b"$X<" + head + bytes([crc8_dvb_s2(head)])
 
 
 def frame_v2(direction, cmd, payload):

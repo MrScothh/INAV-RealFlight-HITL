@@ -6,13 +6,13 @@ Channels: 1 roll, 2 pitch, 3 throttle, 4 yaw (AETR), 5 ARM, 6 flight mode (1000 
 configs/*.txt and the profiles set the board up that way.
 
 A plan is a list of steps (seconds after arming, phase, roll, pitch, throttle, yaw, extra); a value may be a function
-of the time since the step began; extra: rth, failsafe (the radio lost), mode ("angle", "poshold", "horizon",
-"manual"), gear_up, autotune. A step named "end" stops the flight.
+of the time since the step began; extra: rth, failsafe (the radio lost), mode ("angle", "poshold", "manual"),
+gear_up, autotune. A step named "end" stops the flight.
 
 The numbers that depend on the aircraft (take-off throttle, rotation, climb, cruise) are parameters: a profile sets
 them for its model, DEFAULTS are a middle of the road."""
 
-MODE = {"angle": 1000, "poshold": 1500, "horizon": 1500, "manual": 2000}
+MODE = {"angle": 1000, "poshold": 1500, "manual": 2000}
 DEFAULTS_CLIMB_PITCH = 1400     # the climb back of keep_agl: a nose-up stick under fw_autotune_min_stick
 
 DEFAULTS = {

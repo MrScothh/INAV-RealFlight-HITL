@@ -1,4 +1,6 @@
-"""Safehome 1 and its fixed-wing landing approach placed where the model stands; the board's own put back after."""
+"""Safehome 1 and its fixed-wing landing approach placed where the model stands; the board's own put back after.
+Changed in RAM only: INAV picks its safehome there when it arms, and the stored ones stay untouched (a board restarted
+after an interrupted run has its own back; no flash write, which stalls a flight controller for a moment)."""
 import math
 import struct
 import sys
@@ -23,17 +25,14 @@ def set_site(link, truth, distance_m, right_circuit=False, log=print, approach_a
     link.request(msp.MSP2_INAV_SET_FW_APPROACH,
                  struct.pack("<BIIBhhB", 0, round(approach_alt_m * 100), 0, int(right_circuit), -(heading or 360), 0,
                              0), 1.0)
-    if link.request(msp.MSP_EEPROM_WRITE, b"", 3.0) is None:
-        log("site: WARNING, INAV did not save the site (armed?)")
-    log("site: safehome 1 %.0f m ahead, landing towards %d, approach %.0f m over it, circuit on the %s (the board's "
-        "own saved)" % (distance_m, heading, approach_alt_m, "right" if right_circuit else "left"))
+    log("site: safehome 1 %.0f m ahead, landing towards %d, approach %.0f m over it, circuit on the %s"
+        % (distance_m, heading, approach_alt_m, "right" if right_circuit else "left"))
     return old_home, old_approach
 
 
 def restore_site(link, saved, log=print):
     old_home, old_approach = saved
     # the safehome first: setting it resets its approach
-    link.request(msp.MSP2_INAV_SET_SAFEHOME, old_home, 1.0)
-    link.request(msp.MSP2_INAV_SET_FW_APPROACH, old_approach, 1.0)
-    ok = link.request(msp.MSP_EEPROM_WRITE, b"", 3.0) is not None
+    ok = link.request(msp.MSP2_INAV_SET_SAFEHOME, old_home, 1.0) is not None
+    ok = link.request(msp.MSP2_INAV_SET_FW_APPROACH, old_approach, 1.0) is not None and ok
     log("site: the board's safehome 1 and approach put back%s" % ("" if ok else " (no answer)"))

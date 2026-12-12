@@ -89,10 +89,13 @@ def common_arguments(p):
                                                                 "always stops there)")
     g.add_argument("--save-diff", metavar="FILE", help="after the flight: INAV's diff into FILE, then save on the board "
                                                        "(keeps what AUTO TUNE learnt)")
-    g.add_argument("--quiet", action="store_true")
+    g.add_argument("--quiet", action="store_true", help="no progress lines every 10 s")
 
 
 def main(argv=None):
+    if sys.version_info < (3, 11):
+        # BooleanOptionalAction needs 3.9; before 3.11 a sub-millisecond sleep on Windows waits 15.6 ms, a 60 Hz loop
+        raise SystemExit("inavsim needs Python 3.11 or newer (this is %s)" % sys.version.split()[0])
     ap = argparse.ArgumentParser(prog="inavsim", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
     parsers = {}
@@ -104,8 +107,6 @@ def main(argv=None):
     r = sub.add_parser("realflight-restore", help="put back RealFlight's settings an interrupted run left changed")
     r.add_argument("--rf-ini")
     r.add_argument("--rf-exe")
-    r.add_argument("--rf-manage", default="auto")
-    r.add_argument("--host", default="127.0.0.1")
     sub.add_parser("plans", help="list the scripted flights")
     sub.add_parser("faults", help="list the faults")
     o = ap.parse_args(argv)

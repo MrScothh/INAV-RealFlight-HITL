@@ -46,8 +46,41 @@ FAST_GRAPHICS = {
 CONTROLLER_SECTION = "Control|HIDController|"
 
 
+def documents_folder():
+    """The user's Documents, where Windows keeps it (OneDrive moves it)."""
+    if os.name == "nt":
+        from ctypes import wintypes
+        buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0:      # CSIDL_PERSONAL
+            return buf.value
+    return os.path.join(os.path.expanduser("~"), "Documents")
+
+
+def steam_folders():
+    """Steam's own folder and its other libraries."""
+    roots = []
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
+                roots.append(os.path.normpath(winreg.QueryValueEx(k, "SteamPath")[0]))
+        except OSError:
+            pass
+    roots += [r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam"]
+    out = []
+    for root in roots:
+        out.append(root)
+        vdf = os.path.join(root, "steamapps", "libraryfolders.vdf")
+        if os.path.isfile(vdf):
+            with open(vdf, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            for path in re.findall(r'"path"\s+"([^"]+)"', text):
+                out.append(path.replace("\\\\", "\\"))
+    return list(dict.fromkeys(out))
+
+
 def default_ini():
-    docs = os.path.join(os.path.expanduser("~"), "Documents")
+    docs = documents_folder()
     for name in ("RealFlight Evolution", "RealFlight 9.5"):
         for ini in ("RealFlight64.ini", "RealFlight.ini"):
             p = os.path.join(docs, name, ini)
@@ -57,17 +90,9 @@ def default_ini():
 
 
 def default_exe():
-    candidates = []
-    for root in (r"C:\Program Files (x86)\Steam\steamapps\common", r"C:\Program Files\Steam\steamapps\common"):
-        candidates.append(root)
-    # other Steam libraries are listed in the main one's libraryfolders.vdf
-    vdf = r"C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf"
-    if os.path.isfile(vdf):
-        for path in re.findall(r'"path"\s+"([^"]+)"', open(vdf, encoding="utf-8", errors="replace").read()):
-            candidates.append(os.path.join(path.replace("\\\\", "\\"), "steamapps", "common"))
-    for root in candidates:
+    for root in steam_folders():
         for name in ("RealFlight Evolution", "RealFlight 9.5"):
-            p = os.path.join(root, name, "RealFlight64.exe")
+            p = os.path.join(root, "steamapps", "common", name, "RealFlight64.exe")
             if os.path.isfile(p):
                 return p
     for p in (r"C:\Program Files\RealFlight Evolution\RealFlight64.exe",
@@ -82,7 +107,8 @@ class Ini:
 
     def __init__(self, path):
         self.path = path
-        raw = open(path, "rb").read()
+        with open(path, "rb") as f:
+            raw = f.read()
         self.text = raw.decode("latin-1")
         self.nl = "\r\n" if "\r\n" in self.text else "\n"
         self.lines = self.text.split(self.nl)
@@ -132,8 +158,11 @@ class Ini:
         self.lines = out
 
     def save(self):
-        with open(self.path, "wb") as f:
+        # whole or not at all: a file cut halfway would lose every setting of RealFlight
+        tmp = self.path + ".inavsim"
+        with open(tmp, "wb") as f:
             f.write(self.nl.join(self.lines).encode("latin-1"))
+        os.replace(tmp, self.path)
 
 
 def realflight_running():
@@ -143,97 +172,116 @@ def realflight_running():
     return pids
 
 
-def close_windows(pids):
-    """The system close (Alt+F4) to every visible window of these processes: RealFlight ignores taskkill's WM_CLOSE."""
+_U32 = None
+
+
+def user32():
+    """user32 with the signatures this module uses: window handles are pointers, too big for a plain int on 64 bit."""
+    global _U32
+    if _U32 is None:
+        from ctypes import wintypes as w
+        u = ctypes.WinDLL("user32")
+        u.EnumProc = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        for name, res, args in (
+                ("EnumWindows", w.BOOL, [u.EnumProc, w.LPARAM]),
+                ("EnumChildWindows", w.BOOL, [w.HWND, u.EnumProc, w.LPARAM]),
+                ("GetWindowThreadProcessId", w.DWORD, [w.HWND, ctypes.POINTER(w.DWORD)]),
+                ("IsWindowVisible", w.BOOL, [w.HWND]),
+                ("GetClassNameW", ctypes.c_int, [w.HWND, w.LPWSTR, ctypes.c_int]),
+                ("GetDlgCtrlID", ctypes.c_int, [w.HWND]),
+                ("PostMessageW", w.BOOL, [w.HWND, w.UINT, w.WPARAM, w.LPARAM]),
+                ("SendMessageW", w.LPARAM, [w.HWND, w.UINT, w.WPARAM, w.LPARAM]),
+                ("GetMenu", w.HMENU, [w.HWND]),
+                ("GetSubMenu", w.HMENU, [w.HMENU, ctypes.c_int]),
+                ("GetMenuItemCount", ctypes.c_int, [w.HMENU]),
+                ("GetMenuItemID", w.UINT, [w.HMENU, ctypes.c_int]),
+                ("GetMenuStringW", ctypes.c_int, [w.HMENU, w.UINT, w.LPWSTR, ctypes.c_int, w.UINT]),
+                ("GetMenuState", w.UINT, [w.HMENU, w.UINT, w.UINT])):
+            fn = getattr(u, name)
+            fn.restype, fn.argtypes = res, args
+        _U32 = u
+    return _U32
+
+
+def windows_of(pids, cls=None):
+    """The visible top-level windows of these processes (of one window class, if given)."""
     from ctypes import wintypes
-    user32 = ctypes.WinDLL("user32")
-    pids = set(pids)
-    found = []
-    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    u = user32()
+    pids, found = set(pids), []
 
     def visit(hwnd, _):
         pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if pid.value in pids and user32.IsWindowVisible(hwnd):
-            found.append(hwnd)
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value in pids and u.IsWindowVisible(hwnd):
+            if cls is None or class_name(hwnd) == cls:
+                found.append(hwnd)
         return True
-    user32.EnumWindows(proc(visit), 0)
-    for hwnd in found:
-        user32.PostMessageW(hwnd, 0x0112, 0xF060, 0)      # WM_SYSCOMMAND, SC_CLOSE
+    u.EnumWindows(u.EnumProc(visit), 0)
+    return found
+
+
+def class_name(hwnd):
+    buf = ctypes.create_unicode_buffer(64)
+    user32().GetClassNameW(hwnd, buf, 64)
+    return buf.value
+
+
+def realflight_window():
+    """RealFlight's main window (the one with the menu bar), found by its process, whatever its title says."""
+    for hwnd in windows_of(realflight_running()):
+        if user32().GetMenu(hwnd):
+            return hwnd
+    return None
+
+
+def close_windows(pids):
+    """The system close (Alt+F4) to every visible window of these processes: RealFlight ignores taskkill's WM_CLOSE."""
+    for hwnd in windows_of(pids):
+        user32().PostMessageW(hwnd, 0x0112, 0xF060, 0)      # WM_SYSCOMMAND, SC_CLOSE
 
 
 def dismiss_error_dialogs(pids):
     """RealFlight's crash handler asks whether to send an error report, and holds the simulation (and its closing)
-    until answered: answer No, so nothing leaves the PC. True if there was one."""
-    from ctypes import wintypes
-    user32 = ctypes.WinDLL("user32")
-    pids = set(pids)
-    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    dialogs, found = [], []
+    until answered: answer No, so nothing leaves the PC. Recognised by its Yes and No buttons, whatever the language.
+    True if there was one."""
+    u = user32()
+    found = False
+    for dialog in windows_of(pids, "#32770"):
+        buttons = {}
 
-    def text(h):
-        n = user32.GetWindowTextLengthW(h)
-        buf = ctypes.create_unicode_buffer(n + 1)
-        user32.GetWindowTextW(h, buf, n + 1)
-        return buf.value
-
-    def visit(hwnd, _):
-        pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        cls = ctypes.create_unicode_buffer(16)
-        user32.GetClassNameW(hwnd, cls, 16)
-        if pid.value in pids and cls.value == "#32770" and user32.IsWindowVisible(hwnd):
-            dialogs.append(hwnd)
-        return True
-    user32.EnumWindows(proc(visit), 0)
-    for d in dialogs:
-        children = []
-        user32.EnumChildWindows(d, proc(lambda c, _: children.append(c) or True), 0)
-        if not any("error report" in text(c) for c in children):
-            continue
-        for c in children:
-            if text(c) == "&No":
-                user32.PostMessageW(c, 0x00F5, 0, 0)           # BM_CLICK
-                found.append(d)
-    return bool(found)
+        def child(c, _):
+            buttons[u.GetDlgCtrlID(c)] = c
+            return True
+        u.EnumChildWindows(dialog, u.EnumProc(child), 0)
+        if 6 in buttons and 7 in buttons:                       # IDYES, IDNO
+            u.PostMessageW(buttons[7], 0x00F5, 0, 0)          # BM_CLICK
+            found = True
+    return found
 
 
-def camera_menu(title="RealFlight Evolution"):
+def camera_menu(hwnd=None):
     """RealFlight's View > Camera Type items as {F key: (command, checked, enabled)}, "F1" the fixed position and "F3"
     the chase camera; None without a RealFlight window. RealFlight updates the ticks and the greying only when the
     menu opens, so it is told the menu is opening first."""
-    from ctypes import wintypes
-    user32 = ctypes.WinDLL("user32")
-    user32.FindWindowW.restype = wintypes.HWND
-    user32.GetMenu.restype = wintypes.HMENU
-    user32.GetMenu.argtypes = [wintypes.HWND]
-    user32.GetSubMenu.restype = wintypes.HMENU
-    user32.GetSubMenu.argtypes = [wintypes.HMENU, ctypes.c_int]
-    user32.GetMenuItemCount.argtypes = [wintypes.HMENU]
-    user32.GetMenuItemID.argtypes = [wintypes.HMENU, ctypes.c_int]
-    user32.GetMenuItemID.restype = wintypes.UINT
-    user32.GetMenuStringW.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.LPWSTR, ctypes.c_int, wintypes.UINT]
-    user32.GetMenuState.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.UINT]
-    user32.GetMenuState.restype = wintypes.UINT
-    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-    hwnd = user32.FindWindowW(None, title)
-    bar = user32.GetMenu(hwnd) if hwnd else None
+    u = user32()
+    hwnd = hwnd or realflight_window()
+    bar = u.GetMenu(hwnd) if hwnd else None
     if not bar:
         return None
 
     def items(menu):
         out = {}
-        for i in range(user32.GetMenuItemCount(menu)):
+        for i in range(u.GetMenuItemCount(menu)):
             buf = ctypes.create_unicode_buffer(128)
-            user32.GetMenuStringW(menu, i, buf, 128, 0x400)          # MF_BYPOSITION
+            u.GetMenuStringW(menu, i, buf, 128, 0x400)          # MF_BYPOSITION
             key = buf.value.rpartition("\t")[2]
             if re.fullmatch(r"F[1-4]", key):
-                out[key] = user32.GetMenuItemID(menu, i)
+                out[key] = u.GetMenuItemID(menu, i)
         return out
 
     def find(menu, depth):
-        for i in range(user32.GetMenuItemCount(menu)):
-            sub = user32.GetSubMenu(menu, i)
+        for i in range(u.GetMenuItemCount(menu)):
+            sub = u.GetSubMenu(menu, i)
             if not sub:
                 continue
             got = items(sub)
@@ -248,22 +296,18 @@ def camera_menu(title="RealFlight Evolution"):
     if not found:
         return None
     popup, ids = found
-    user32.SendMessageW(hwnd, 0x0117, popup, 0)                       # WM_INITMENUPOPUP
+    u.SendMessageW(hwnd, 0x0117, popup, 0)                       # WM_INITMENUPOPUP
     out = {}
     for key, cid in ids.items():
-        state = user32.GetMenuState(bar, cid, 0)                       # MF_BYCOMMAND
-        out[key] = (cid, bool(state & 0x8), not state & 0x3)           # MF_CHECKED; MF_GRAYED | MF_DISABLED
+        state = u.GetMenuState(bar, cid, 0)                       # MF_BYCOMMAND
+        out[key] = (cid, bool(state & 0x8), not state & 0x3)      # MF_CHECKED; MF_GRAYED | MF_DISABLED
     return out
 
 
-def menu_command(command, title="RealFlight Evolution"):
+def menu_command(command, hwnd=None):
     """A menu command posted to RealFlight's window, as a click on the item would: no keyboard focus needed."""
-    from ctypes import wintypes
-    user32 = ctypes.WinDLL("user32")
-    user32.FindWindowW.restype = wintypes.HWND
-    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-    hwnd = user32.FindWindowW(None, title)
-    return bool(hwnd) and bool(user32.PostMessageW(hwnd, 0x0111, command, 0))     # WM_COMMAND
+    hwnd = hwnd or realflight_window()
+    return bool(hwnd) and bool(user32().PostMessageW(hwnd, 0x0111, command, 0))     # WM_COMMAND
 
 
 def joysticks():
@@ -323,15 +367,22 @@ class Session:
                                                                                           self.vehicles_dir()))
             tool = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                                 "tools", "make_inav_model.py")
-            subprocess.run([sys.executable, tool, src, "--name", profile["model"]], check=True, capture_output=True)
+            r = subprocess.run([sys.executable, tool, src, "--name", profile["model"]], capture_output=True, text=True)
+            if r.returncode:
+                raise SystemExit("could not make \"%s\": %s" % (profile["model"], (r.stderr or r.stdout).strip()))
             self.log("RealFlight: made \"%s\" from \"%s\"" % (profile["model"], profile["make_from"]))
         elif profile.get("download"):
             self.log("RealFlight: downloading \"%s\" from %s" % (profile["model"], profile["download"]))
-            data = urllib.request.urlopen(profile["download"], timeout=60).read()
+            with urllib.request.urlopen(profile["download"], timeout=60) as r:
+                data = r.read()
             with zipfile.ZipFile(io.BytesIO(data)) as z:
+                written = set()
                 for name in z.namelist():
-                    if name.lower().endswith((".rfvehicle", ".jpg", ".png")):
-                        base = profile["model"] + os.path.splitext(name)[1]
+                    ext = os.path.splitext(name)[1].lower()
+                    if ext in (".rfvehicle", ".jpg", ".png") and ext not in written:
+                        # the model and one picture of each kind, named after it
+                        written.add(ext)
+                        base = profile["model"] + ext
                         with open(os.path.join(self.vehicles_dir(), base), "wb") as f:
                             body = z.read(name)
                             if name.lower().endswith(".rfvehicle"):
@@ -377,7 +428,11 @@ class Session:
         ini.save()
         self.log("RealFlight: %d settings changed for this run, the user's own saved in %s" % (changed, self.backup))
         if self.o.rf_virtual_pad == "on" or (self.o.rf_virtual_pad == "auto" and joysticks() == 0):
-            self._virtual_pad()
+            if self._virtual_pad():
+                # RealFlight will add a section for it, to drop at the end (and only then: not a user's controller)
+                before["virtual_pad"] = True
+                with open(self.backup, "w", encoding="utf-8") as f:
+                    json.dump(before, f, indent=1)
         subprocess.Popen([self.exe], cwd=os.path.dirname(self.exe))
         self.started = True
         end = time.monotonic() + 120
@@ -397,11 +452,12 @@ class Session:
         except ImportError:
             self.log("RealFlight wants a game controller and none is connected: connect one, or pip install "
                      "vgamepad (with the ViGEmBus driver) for a virtual one")
-            return
+            return False
         self.pad = vgamepad.VX360Gamepad()
         self.pad.left_joystick_float(0.0, -1.0)      # throttle at idle on RealFlight's gamepad map
         self.pad.update()
         self.log("RealFlight: a virtual game controller for this run")
+        return True
 
     def stop(self):
         if not self.started:
@@ -436,10 +492,11 @@ class Session:
                 ini.delete(section, key)
             else:
                 ini.set(section, key, old)
-        # controllers RealFlight met for the first time in this run (the virtual one)
-        for section in ini.sections():
-            if section.startswith(CONTROLLER_SECTION) and section not in before["sections"]:
-                ini.drop_section(section)
+        if before.get("virtual_pad"):
+            # the controller RealFlight met for the first time in this run: the virtual one
+            for section in ini.sections():
+                if section.startswith(CONTROLLER_SECTION) and section not in before["sections"]:
+                    ini.drop_section(section)
         ini.save()
         os.remove(self.backup)
         self.log("RealFlight: the user's settings put back (%d)" % len(before["values"]))

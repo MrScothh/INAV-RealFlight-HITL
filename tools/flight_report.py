@@ -30,7 +30,8 @@ def detrend_rms(xs, n):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("log")
-    ap.add_argument("--site-m", type=float, help="the --site distance, to give the touchdown's error along the runway")
+    ap.add_argument("--site-m", type=float, help="the --site distance, printed next to the touchdown for comparison (the "
+                                                    "positions are those INAV was sent, after GPS delay and faults)")
     a = ap.parse_args()
     rows = list(csv.DictReader(open(a.log, newline="")))
     if not rows:

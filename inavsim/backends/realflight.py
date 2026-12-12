@@ -52,16 +52,19 @@ class FlightAxis:
     def simple(self, action):
         try:
             return self.call(action, "<%s><a>1</a><b>2</b></%s>" % (action, action))[0]
-        except OSError:
+        except (OSError, http.client.HTTPException):
             return 0
 
-    def exchange(self, channels):
+    def exchange_text(self, channels):
+        """The channels sent, RealFlight's state back as its raw reply (None on an error)."""
         items = "".join("<item>%.4f</item>" % min(max(c, 0.0), 1.0) for c in channels)
         status, text = self.call("ExchangeData", "<ExchangeData><pControlInputs><m-selectedChannels>4095"
                                                  "</m-selectedChannels><m-channelValues-0to1>%s</m-channelValues-0to1>"
                                                  "</pControlInputs></ExchangeData>" % items)
-        if status != 200:
-            return None
+        return text if status == 200 else None
+
+    @staticmethod
+    def parse_state(text):
         state = {}
         for name, value in re.findall(r"<m-([A-Za-z0-9-]+)>([^<]*)</m-", text):
             try:
@@ -71,6 +74,14 @@ class FlightAxis:
         block = re.search(r"<m-channelValues-0to1[^>]*>(.*?)</m-channelValues-0to1>", text, re.S)
         state["channels"] = [float(v) for v in re.findall(r"<item>([^<]*)</item>", block.group(1))] if block else []
         return state
+
+
+PHYSICS_TIME = re.compile(r"<m-currentPhysicsTime-SEC>([^<]*)<")
+
+
+def is_newer(t, than):
+    # a reset can start RealFlight's physics clock again from zero
+    return t > than or t < than - 1.0
 
 
 class Pool:
@@ -106,16 +117,28 @@ class Pool:
             with self.lock:
                 outputs = list(self.outputs)
             try:
-                st = rf.exchange(outputs)
-            except OSError:
-                st = None
-            with self.lock:
-                if st is None:
+                text = rf.exchange_text(outputs)
+                m = PHYSICS_TIME.search(text) if text else None
+                t = float(m.group(1)) if m else None
+            except Exception:           # whatever happens, the worker keeps the pool full
+                t = None
+            if t is None:
+                with self.lock:
                     self.errors += 1
-                    continue
+                time.sleep(0.05)
+                continue
+            with self.lock:
                 self.replies += 1
-                t = st.get("currentPhysicsTime-SEC", 0.0)
-                if t > self.physics_time:
+                newer = is_newer(t, self.physics_time)
+            if not newer:
+                continue
+            # most replies repeat a state already seen: the whole of one is read only when it is newer
+            try:
+                st = FlightAxis.parse_state(text)
+            except ValueError:
+                continue
+            with self.lock:
+                if is_newer(t, self.physics_time):
                     self.physics_time = t
                     self.state = st
                     self.lock.notify_all()
@@ -126,9 +149,9 @@ class Pool:
 
     def wait_newer(self, than, timeout):
         with self.lock:
-            if self.physics_time <= than:
+            if not is_newer(self.physics_time, than):
                 self.lock.wait(timeout)
-            return self.state if self.physics_time > than else None
+            return self.state if is_newer(self.physics_time, than) else None
 
     def close(self):
         self.stop = True
@@ -161,7 +184,6 @@ def parse_chanmap(text):
 
 class RealFlight:
     name = "RealFlight"
-    window_title = "RealFlight Evolution"
 
     @staticmethod
     def add_arguments(p):
@@ -199,7 +221,12 @@ class RealFlight:
         self.o = o
         self.pool = Pool(o.host, o.connections)
         self.chanmap = parse_chanmap(o.chanmap) if o.chanmap else None
-        self.reverse = {int(c) for c in o.reverse.split(",") if c.strip()}
+        try:
+            self.reverse = {int(c) for c in o.reverse.split(",") if c.strip()}
+        except ValueError:
+            raise SystemExit("--reverse takes channel numbers, e.g. 2,4")
+        if any(not 1 <= c <= 12 for c in self.reverse):
+            raise SystemExit("RealFlight has channels 1-12: --reverse %s" % o.reverse)
         self.physics_time = -1.0
         self.last = None
         self.ground_since = None
@@ -247,6 +274,10 @@ class RealFlight:
         menu_command(cam["F3"][0])
         log("RealFlight: chase camera")
 
+    def window_handle(self):
+        from .rf_session import realflight_window
+        return realflight_window()
+
     def needs(self):
         """(motor outputs every frame, servo outputs per second)"""
         if self.chanmap:
@@ -274,10 +305,13 @@ class RealFlight:
         if not touching or self.ground_since is None:
             self.ground_since = now if touching else None
         resting = touching and now - self.ground_since > 0.3 and st.get("groundspeed-MPS", 0.0) < 0.3
+        roll_dd = round(st.get("roll-DEG", 0.0) * 10)
+        pitch_dd = round(-st.get("inclination-DEG", 0.0) * 10)
+        yaw_dd = round(azimuth_to_yaw(st.get("azimuth-DEG", 0.0)) * 10) % 3600
         if st.get("currentAircraftStatus") == "CAS-WAITINGTOLAUNCH" or resting:
-            # its accelerations mean nothing before the launch, and on the ground at rest it gives 0.9 g, which
-            # keeps INAV's landing detector from seeing the landing
-            acc = (0.0, 0.0, 1000.0)
+            # its accelerations mean nothing before the launch, and at rest it gives a noisy 0.9 g, which keeps
+            # INAV's landing detector from seeing the landing: gravity itself, turned with the attitude
+            acc = geo.earth_to_body((0.0, 0.0, 1000.0), geo.quaternion_from_rpy(roll_dd, pitch_dd, yaw_dd))
         else:
             acc = (st.get("accelerationBodyAX-MPS2", 0.0) / geo.GRAVITY * 1000,
                    -st.get("accelerationBodyAY-MPS2", 0.0) / geo.GRAVITY * 1000,
@@ -286,9 +320,7 @@ class RealFlight:
         # ground it is wheel noise)
         gyro = (st.get("rollRate-DEGpSEC", 0.0), -st.get("pitchRate-DEGpSEC", 0.0), st.get("yawRate-DEGpSEC", 0.0))
         return Truth(time=self.physics_time, lat=lat, lon=lon, alt_asl=st.get("altitudeASL-MTR", 0.0),
-                     agl=st.get("altitudeAGL-MTR"), roll_dd=round(st.get("roll-DEG", 0.0) * 10),
-                     pitch_dd=round(-st.get("inclination-DEG", 0.0) * 10),
-                     yaw_dd=round(azimuth_to_yaw(st.get("azimuth-DEG", 0.0)) * 10) % 3600,
+                     agl=st.get("altitudeAGL-MTR"), roll_dd=roll_dd, pitch_dd=pitch_dd, yaw_dd=yaw_dd,
                      acc_mg=acc, gyro_dps=gyro, vel_ned=(v, -u, w), groundspeed=st.get("groundspeed-MPS", 0.0),
                      course_deg=math.degrees(math.atan2(-u, v)) % 360.0, airspeed=st.get("airspeed-MPS", 0.0),
                      vbat=st.get("batteryVoltage-VOLTS"), current=st.get("batteryCurrentDraw-AMPS"),

@@ -95,7 +95,8 @@ GLYPH_W, GLYPH_H = 12, 18
 def read_mcm(path):
     """An analogue OSD font (MAX7456 .mcm): 512 glyphs of 12x18 pixels, each a bytes of rows of 0 black, 1 white,
     2 transparent."""
-    lines = open(path, encoding="ascii").read().split()
+    with open(path, encoding="ascii") as f:
+        lines = f.read().split()
     if not lines or lines[0] != "MAX7456":
         raise ValueError("%s is not a MAX7456 font" % path)
     data = [int(b, 2) for b in lines[1:]]
@@ -130,7 +131,8 @@ def find_font(given=None, log=print, name="bold"):
             return c
     log("OSD: downloading INAV's %s font into %s (once)" % (name, cache))
     os.makedirs(os.path.dirname(cache), exist_ok=True)
-    data = urllib.request.urlopen(FONT_URL % name, timeout=30).read()
+    with urllib.request.urlopen(FONT_URL % name, timeout=30) as r:
+        data = r.read()
     # written whole under another name first, so an interrupted download is never taken for the font
     with open(cache + ".part", "wb") as f:
         f.write(data)

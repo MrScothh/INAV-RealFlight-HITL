@@ -17,7 +17,8 @@ def isa_pressure(alt_m):
 
 
 def magnetic_north(lat, lon):
-    """The earth field's direction (north, east, down) from a centred dipole: its inclination, no declination."""
+    """The earth field's direction (north, east, up), as INAV's earth frame has it, from a centred dipole: its
+    inclination, no declination."""
     pole_lat, pole_lon = math.radians(80.7), math.radians(-72.7)
     lat_r, lon_r = math.radians(lat), math.radians(lon)
     geomag_lat = math.asin(math.sin(lat_r) * math.sin(pole_lat)
