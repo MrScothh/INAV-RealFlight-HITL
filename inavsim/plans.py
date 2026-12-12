@@ -2,7 +2,8 @@
 (receiver_type = SIM on the board).
 
 Channels: 1 roll, 2 pitch, 3 throttle, 4 yaw (AETR), 5 ARM, 6 flight mode (1000 ANGLE, 1500 NAV POSHOLD, 2000 MANUAL),
-7 landing gear (gear_down_ch7 / gear_up_ch7), or AUTO TUNE high in a tuning flight, 8 NAV RTH.
+7 landing gear (gear_down_ch7 / gear_up_ch7), 8 NAV RTH high, AUTO TUNE in the middle (channel 7 of a model
+with gear and flaps on it stays theirs).
 configs/*.txt and the profiles set the board up that way.
 
 A plan is a list of steps (seconds after arming, phase, roll, pitch, throttle, yaw, extra); a value may be a function
@@ -86,12 +87,11 @@ def build(name, params=None):
     p = dict(DEFAULTS)
     p.update(params or {})
     steps = _build(name, p)
-    # channel 7 of each step: AUTO TUNE high, otherwise the gear's position for this model
+    # channel 7 of each step: the gear's position for this model, up while tuning
     out = []
     for start, phase, roll, pitch, throttle, yaw, extra in steps:
         extra = dict(extra)
-        extra["ch7"] = 2000 if extra.get("autotune") else int(p["gear_up_ch7"] if extra.get("gear_up")
-                                                              else p["gear_down_ch7"])
+        extra["ch7"] = int(p["gear_up_ch7"] if extra.get("gear_up") or extra.get("autotune") else p["gear_down_ch7"])
         out.append((start, phase, roll, pitch, throttle, yaw, extra))
     return out
 
@@ -164,6 +164,7 @@ def sticks(plan, since_arming, arm_switch_up, agl=None, memo=None):
             phase, roll, pitch, yaw = "height back", 1600, DEFAULTS_CLIMB_PITCH, 1500
             throttle = memo.get("climb_throttle", 1750)
     mode = MODE[extra.get("mode", "angle")]
-    ch7 = extra.get("ch7", 2000 if extra.get("gear_up") or extra.get("autotune") else 1000)
-    return ([_value(roll, t), _value(pitch, t), _value(throttle, t), _value(yaw, t), 2000, mode, ch7,
-             2000 if extra.get("rth") else 1000], bool(extra.get("failsafe")), phase)
+    ch7 = extra.get("ch7", 2000 if extra.get("gear_up") else 1000)
+    ch8 = 2000 if extra.get("rth") else 1500 if extra.get("autotune") else 1000
+    return ([_value(roll, t), _value(pitch, t), _value(throttle, t), _value(yaw, t), 2000, mode, ch7, ch8],
+            bool(extra.get("failsafe")), phase)

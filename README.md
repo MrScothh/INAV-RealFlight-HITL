@@ -170,9 +170,9 @@ gone, that page divides by zero cells, which stops a SITL on a PC (a flight cont
 | `hover_failsafe` | multirotor: climb and hover in POSHOLD, then the radio lost |
 | `hover` | multirotor: climb and hover in POSHOLD |
 
-Channels: 1-4 AETR, 5 ARM, 6 flight mode (low ANGLE, middle NAV POSHOLD, high MANUAL), 7 gear up, 8 NAV RTH; the
-files in `configs/` set the modes that way. A flight ends when its plan does, when INAV disarms after landing, at
-`--duration`, or with Ctrl-C. Plans are lists in `inavsim/plans.py`.
+Channels: 1-4 AETR, 5 ARM, 6 flight mode (low ANGLE, middle NAV POSHOLD, high MANUAL), 7 gear (and flaps), 8 NAV RTH
+high and AUTO TUNE in the middle; the files in `configs/` set the modes that way. A flight ends when its plan does,
+when INAV disarms after landing, at `--duration`, or with Ctrl-C. Plans are lists in `inavsim/plans.py`.
 
 ## Sensor models
 
