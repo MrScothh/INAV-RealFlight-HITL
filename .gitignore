@@ -4,3 +4,4 @@ sitl_run/
 *.csv
 *.log
 eeprom.bin
+inav_diff_before_*.txt
