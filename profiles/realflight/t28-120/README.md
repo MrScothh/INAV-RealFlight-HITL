@@ -32,3 +32,5 @@ detected and INAV disarmed on its own.
 | `takeoff_rth` | `--sensor-noise --seed 1` | 10 m past the point, 2 m off the centre line, 15.8 m/s, sink 1.3 m/s | intact, disarmed |
 | `takeoff_rth` | `--sensor-noise --seed 2` | 1 m past the point, on the centre line, 16.0 m/s, sink 1.2 m/s | intact, disarmed |
 | `takeoff_rth` | `--sensor-noise --seed 3` | 8 m past the point, 1 m off, 15.8 m/s, sink 1.3 m/s | intact, disarmed |
+| `takeoff_failsafe` | `--sensor-noise` | the radio lost 25 s after arming: INAV's failsafe RTH and landing, 10 m past the point, 15.9 m/s, sink 1.3 m/s | intact, disarmed |
+| `takeoff_rth` | `--sensor-noise --fault gps_lost@20+15 --mag-current --baro-error 0.027` | GPS lost for 15 s in the climb; the barometer reading low makes it float: 42 m past the point, 14.2 m/s, sink 2.0 m/s | intact, disarmed |

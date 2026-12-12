@@ -13,6 +13,7 @@
   },
   "plan": {
     "hover_climb": 1800,
-    "hover_climb_s": 6.0
+    "hover_climb_s": 10.0,
+    "hover_away_s": 6.0
   }
 }

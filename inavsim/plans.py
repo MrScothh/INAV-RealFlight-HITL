@@ -29,7 +29,8 @@ DEFAULTS = {
     "gear_up_ch7": 2000,         # (as the X-Plane T-28: 1500 down with half flaps, 1000 up) sets its own
     "tune_min_agl": 60.0,         # autotune: under this height the plan climbs back (sticks under the tuning threshold)
     "hover_climb": 1800,         # multirotor: throttle stick for the climb in POSHOLD
-    "hover_climb_s": 7.0,
+    "hover_climb_s": 10.0,
+    "hover_away_s": 6.0,         # seconds flown forward in POSHOLD before the RTH
 }
 
 
@@ -46,10 +47,14 @@ def _takeoff(p):
 
 
 def _hover(p):
+    t = 1 + p["hover_climb_s"]
     return [
         (0, "spool up", 1500, 1500, 1000, 1500, {"mode": "poshold"}),
         (1, "climb", 1500, 1500, p["hover_climb"], 1500, {"mode": "poshold"}),
-        (1 + p["hover_climb_s"], "hover", 1500, 1500, 1500, 1500, {"mode": "poshold"}),
+        (t, "hover", 1500, 1500, 1500, 1500, {"mode": "poshold"}),
+        # away from home in POSHOLD (the pitch stick asks for a speed), so the RTH that follows has a way to come back
+        (t + 3, "away", 1500, 1300, 1500, 1500, {"mode": "poshold"}),
+        (t + 3 + p["hover_away_s"], "hover away", 1500, 1500, 1500, 1500, {"mode": "poshold"}),
     ]
 
 
@@ -109,10 +114,12 @@ def _build(name, p):
                                {"gear_up": True}), end_air]
     if name == "autotune":
         return _takeoff(p) + _autotune(p) + [end_air]
+    after_hover = 1 + p["hover_climb_s"] + 3 + p["hover_away_s"] + 4
     if name == "hover_rth":
-        return _hover(p) + [(25, "rth", 1500, 1500, 1500, 1500, {"mode": "poshold", "rth": True}), end_mr]
+        return _hover(p) + [(after_hover, "rth", 1500, 1500, 1500, 1500, {"mode": "poshold", "rth": True}), end_mr]
     if name == "hover_failsafe":
-        return _hover(p) + [(25, "failsafe", 1500, 1500, 1500, 1500, {"mode": "poshold", "failsafe": True}), end_mr]
+        return _hover(p) + [(after_hover, "failsafe", 1500, 1500, 1500, 1500, {"mode": "poshold", "failsafe": True}),
+                            end_mr]
     if name == "hover":
         return _hover(p) + [end_mr]
     raise KeyError(name)
@@ -124,9 +131,9 @@ DESCRIPTIONS = {
     "takeoff_circuit": "aeroplane: take-off, a turn out, cruise, then RTH",
     "takeoff_cruise": "aeroplane: take-off and straight cruise, for trim and estimator checks",
     "autotune": "aeroplane: take-off, AUTO TUNE manoeuvres in ANGLE on each axis (FF), then RTH (configs/autotune_airplane.txt)",
-    "hover_rth": "multirotor: climb and hover in POSHOLD, then RTH with landing",
-    "hover_failsafe": "multirotor: climb and hover in POSHOLD, then the radio lost",
-    "hover": "multirotor: climb and hover in POSHOLD",
+    "hover_rth": "multirotor: climb in POSHOLD, fly away from home, then RTH with landing",
+    "hover_failsafe": "multirotor: climb in POSHOLD, fly away from home, then the radio lost",
+    "hover": "multirotor: climb in POSHOLD and fly away from home, then hover",
 }
 PLANS = sorted(DESCRIPTIONS)
 

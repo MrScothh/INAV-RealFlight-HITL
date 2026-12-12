@@ -206,12 +206,18 @@ class RealFlight:
 
     def start(self, log):
         self.session.log = log
-        self.session.start(self.o.rf_vehicle, self.o.rf_airport, getattr(self.o, "profile_data", None))
-        if self.o.reset and FlightAxis(self.o.host).simple("ResetAircraft") != 200:
+        started = self.session.start(self.o.rf_vehicle, self.o.rf_airport, getattr(self.o, "profile_data", None))
+        # a model RealFlight has just loaded can start out flagged as crashed until a reset
+        if (self.o.reset or started) and FlightAxis(self.o.host).simple("ResetAircraft") != 200:
             raise SystemExit("RealFlight Link does not answer: RealFlight running, out of its menus, Link enabled?")
         if not self.pool.start():
             raise SystemExit("RealFlight Link refused the controls: RealFlight running, out of its menus, "
                              "RealFlight Link enabled (Settings > Physics > Quality)?")
+        st = self.pool.wait_newer(-1.0, 5.0)
+        if st and st.get("currentAircraftStatus") == "CAS-CRASHED":
+            log("the model was lying crashed: put back on its start position")
+            FlightAxis(self.o.host).simple("ResetAircraft")
+            time.sleep(1.0)
 
     def needs(self):
         """(motor outputs every frame, servo outputs per second)"""
