@@ -4,7 +4,6 @@
 set receiver_type = SIM (SITL)
 feature GPS
 feature PWM_OUTPUT_ENABLE
-set gps_provider = FAKE
 set pitot_hardware = VIRTUAL
 set platform_type = AIRPLANE
 set has_flaps = ON

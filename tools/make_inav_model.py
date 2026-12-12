@@ -98,7 +98,7 @@ def profile_files(name, model, make_from, channels):
     config = ["# %s for inavsim: INAV's mixer drives every channel of the INAV copy (see profile.json's chanmap)." % model,
               "# Modes as configs/airplane.txt; channel 7 moves gear and flaps (1000 up, 1500 down with half flaps,",
               "# 2000 down with full flaps).",
-              "set receiver_type = SIM (SITL)", "feature GPS", "feature PWM_OUTPUT_ENABLE", "set gps_provider = FAKE",
+              "set receiver_type = SIM (SITL)", "feature GPS", "feature PWM_OUTPUT_ENABLE",
               "set pitot_hardware = VIRTUAL", "set platform_type = AIRPLANE", "mmix reset",
               "mmix 0 1.000 0.000 0.000 0.000", "smix reset"] + rules + servo_lines + [
               "aux 0 0 0 1700 2100", "aux 1 1 1 900 1300", "aux 2 11 1 1300 1700", "aux 3 12 1 1700 2100",

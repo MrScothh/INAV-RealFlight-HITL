@@ -53,16 +53,8 @@ def wait_boot(link, log, up_s=4.0, wait_s=20.0):
     return False
 
 
-def wait_calibrated(link, log, wait_s=30.0):
-    """A flight controller: all its sensors calibrated before the first frame (keep it still)."""
-    end = time.monotonic() + wait_s
-    while time.monotonic() < end:
-        st = link.request(msp.MSP2_INAV_STATUS, b"", 0.5)
-        if st and len(st) >= 13 and not struct.unpack_from("<I", st, 9)[0] & (1 << 9):
-            return True
-        time.sleep(0.2)
-    log("WARNING: INAV still calibrating its sensors after %.0f s: keep the board still" % wait_s)
-    return False
+ARM_TIMEOUT_S = 60.0
+FEATURE_GPS = 1 << 7
 
 
 def connect(o, log):
@@ -75,9 +67,13 @@ def connect(o, log):
     else:
         target = o.tcp or o.port
     configs = list(o.config or [])
-    if o.osd and not o.port:
-        # a flight controller has its own OSD; a SITL needs one configured to have a screen to send
-        configs.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs", "osd_sitl.txt"))
+    if not o.port:
+        here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs")
+        if configs:
+            configs.append(os.path.join(here, "sitl.txt"))
+        if o.osd:
+            # a flight controller has its own OSD; a SITL needs one configured to have a screen to send
+            configs.append(os.path.join(here, "osd_sitl.txt"))
     if configs:
         lines = [line for path in configs for line in cli.read_lines(path)]
         log("CLI: %d lines from %s" % (len(lines), ", ".join(configs)))
@@ -98,9 +94,6 @@ def connect(o, log):
                 raise
             time.sleep(0.5)
     wait_boot(link, log)
-    if o.port:
-        # a flight controller calibrates on its own sensors at boot; a SITL's fake sensors finish only with the frames
-        wait_calibrated(link, log)
     st = link.request(msp.MSP2_INAV_STATUS, b"", 1.0)
     if st and len(st) >= 2:
         cycle = struct.unpack_from("<H", st)[0]
@@ -276,8 +269,16 @@ def run(backend, o):
                 d = link.request(msp.MSP2_INAV_STATUS, b"", 0.1)
                 if d and len(d) >= 13:
                     flags = struct.unpack_from("<I", d, 9)[0]
-                    log("not armed, arming flags: %s" % " ".join(ARMING_FLAGS.get(i, str(i))
-                                                                for i in range(32) if flags >> i & 1))
+                    blockers = " ".join(ARMING_FLAGS.get(i, str(i)) for i in range(32) if flags >> i & 1)
+                    if o.port and "NAVIGATION_UNSAFE" in blockers:
+                        f = link.request(msp.MSP_FEATURE, b"", 0.1)
+                        if f and len(f) >= 4 and not struct.unpack_from("<I", f)[0] & FEATURE_GPS:
+                            blockers += (" (INAV turned its GPS feature off at boot, so it ignores the simulated GPS: "
+                                         "give the GPS function to a serial port, or set gps_provider = MSP)")
+                    if t > ARM_TIMEOUT_S:
+                        log("INAV did not arm in %.0f s: %s" % (ARM_TIMEOUT_S, blockers))
+                        break
+                    log("not armed, arming flags: %s" % blockers)
             if writer:
                 writer.writerow(["%.3f" % t, "%.4f" % truth.time, phase, int(armed), "%.7f" % (frame.lat / 1e7),
                                  "%.7f" % (frame.lon / 1e7), "%.2f" % truth.alt_asl,

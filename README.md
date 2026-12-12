@@ -124,6 +124,19 @@ python -m inavsim realflight --help                          # every option
 HITL starts with the first frame and ends when the tool stops (Ctrl-C). With `--plan` or `--rc sim` the board needs
 `receiver_type = SIM (SITL)`.
 
+**HITL on a flight controller.** In HITL INAV takes every sensor from the simulator, so the board's own calibration
+does not matter; the tool only waits until INAV has been up for 4 s (its gyro calibrates for 2 s after boot, and in
+HITL INAV skips the gyro update, so HITL entered earlier would leave it calibrating for good). What the board does need:
+
+- **its GPS feature alive at boot.** INAV drops the GPS feature when its provider has no serial port with the GPS
+  function, or is one the build lacks (`FAKE` exists only in the SITL), and then ignores the simulated GPS too: no fix,
+  `NAVIGATION_UNSAFE`, no arming. A port with the GPS function (no GPS needs to be connected) or `gps_provider = MSP`
+  will do. The tool says so when it sees the feature off;
+- the profile's configuration, which `--profile` applies and saves on the board as on a SITL (save the board's own
+  with `diff all` first). `FAKE` GPS goes only to SITLs (`configs/sitl.txt`).
+
+With a plan, a board that does not arm in 60 s ends the run with what blocks it.
+
 ## OSD
 
 `--osd` (on in the profiles, `--no-osd` turns it off) draws INAV's OSD over RealFlight's window: a click-through window

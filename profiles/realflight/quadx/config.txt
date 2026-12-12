@@ -4,7 +4,6 @@
 set receiver_type = SIM (SITL)
 feature GPS
 feature PWM_OUTPUT_ENABLE
-set gps_provider = FAKE
 set platform_type = MULTIROTOR
 mmix reset
 mmix 0 1.000 -1.000 1.000 -1.000

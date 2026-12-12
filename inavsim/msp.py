@@ -4,6 +4,7 @@ import struct
 import time
 
 MSP_STATUS = 101
+MSP_FEATURE = 36
 MSP_SERVO = 103
 MSP_MOTOR = 104
 MSP_EEPROM_WRITE = 250
