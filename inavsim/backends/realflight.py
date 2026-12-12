@@ -234,6 +234,7 @@ class RealFlight:
         self.failed = None
         self.camera_before = None
         self.priority_before = {}
+        self.pids = []
         from .rf_session import Session
         self.session = Session(o)
 
@@ -251,7 +252,9 @@ class RealFlight:
             self.reset(log, "the model was lying crashed")
         from .. import priority
         from .rf_session import realflight_running
-        self.priority_before = priority.raise_all(realflight_running(), log, "RealFlight")
+        # looked up once: tasklist takes half a second, too long for the flight loop
+        self.pids = realflight_running()
+        self.priority_before = priority.raise_all(self.pids, log, "RealFlight")
         if self.o.rf_camera == "chase":
             self.chase_camera(log)
 
@@ -297,51 +300,53 @@ class RealFlight:
             now = time.monotonic()
             if self.last_seen and now - self.last_seen > 2.0 and now - self.last_check > 2.0:
                 self.last_check = now
-                from .rf_session import dismiss_error_dialogs, realflight_running
-                if dismiss_error_dialogs(realflight_running()):
+                from .rf_session import dismiss_error_dialogs
+                if dismiss_error_dialogs(self.pids):
                     self.failed = "RealFlight hit an internal error (its error report declined)"
             return None
         self.last_seen = time.monotonic()
-        self.physics_time = st.get("currentPhysicsTime-SEC", self.physics_time)
+        self.physics_time = now = st.get("currentPhysicsTime-SEC", self.physics_time)
         self.last = st
         lat, lon = geo.offset(ORIGIN_LAT, ORIGIN_LON, st.get("aircraftPositionX-MTR", 0.0),
                               -st.get("aircraftPositionY-MTR", 0.0))
-        u, v, w = st.get("velocityWorldU-MPS", 0.0), st.get("velocityWorldV-MPS", 0.0), st.get("velocityWorldW-MPS", 0.0)
+        u, v, w = (st.get("velocityWorldU-MPS", 0.0), st.get("velocityWorldV-MPS", 0.0),
+                   st.get("velocityWorldW-MPS", 0.0))
         touching = st.get("isTouchingGround") in ("true", 1.0)
-        now = st.get("currentPhysicsTime-SEC", 0.0)
+        speed = st.get("groundspeed-MPS", 0.0)
+        status = st.get("currentAircraftStatus")
+        attitude = roll, inclination, azimuth = (st.get("roll-DEG", 0.0), st.get("inclination-DEG", 0.0),
+                                                 st.get("azimuth-DEG", 0.0))
         # at rest: on the ground, not moving, its attitude held within 0.5 deg for 0.3 s (a quad tipping over as it
         # lifts off still touches the ground)
-        attitude = (st.get("roll-DEG", 0.0), st.get("inclination-DEG", 0.0), st.get("azimuth-DEG", 0.0))
-        if (not touching or st.get("groundspeed-MPS", 0.0) >= 0.3 or self.rest_attitude is None or now < self.rest_since
+        if (not touching or speed >= 0.3 or self.rest_attitude is None or now < self.rest_since
                 or max(abs((a - b + 180.0) % 360.0 - 180.0) for a, b in zip(attitude, self.rest_attitude)) > 0.5):
             self.rest_attitude, self.rest_since = attitude, now
         resting = touching and now - self.rest_since > 0.3
-        roll_dd = round(st.get("roll-DEG", 0.0) * 10)
-        pitch_dd = round(-st.get("inclination-DEG", 0.0) * 10)
-        yaw_dd = round(azimuth_to_yaw(st.get("azimuth-DEG", 0.0)) * 10) % 3600
-        acc = (st.get("accelerationBodyAX-MPS2", 0.0) / geo.GRAVITY * 1000,
-               -st.get("accelerationBodyAY-MPS2", 0.0) / geo.GRAVITY * 1000,
-               -st.get("accelerationBodyAZ-MPS2", 0.0) / geo.GRAVITY * 1000)
-        # RealFlight's yaw rate is positive nose left, which is INAV's convention (measured in a turn: on the
-        # ground it is wheel noise)
-        gyro = (st.get("rollRate-DEGpSEC", 0.0), -st.get("pitchRate-DEGpSEC", 0.0), st.get("yawRate-DEGpSEC", 0.0))
-        truth = Truth(time=self.physics_time, lat=lat, lon=lon, alt_asl=st.get("altitudeASL-MTR", 0.0),
-                      agl=st.get("altitudeAGL-MTR"), roll_dd=roll_dd, pitch_dd=pitch_dd, yaw_dd=yaw_dd,
-                      acc_mg=acc, gyro_dps=gyro, vel_ned=(v, -u, w), groundspeed=st.get("groundspeed-MPS", 0.0),
-                      course_deg=math.degrees(math.atan2(-u, v)) % 360.0, airspeed=st.get("airspeed-MPS", 0.0),
-                      vbat=st.get("batteryVoltage-VOLTS"), current=st.get("batteryCurrentDraw-AMPS"),
-                      # a crash, or a model lying on its side or back (RealFlight does not always call that one),
-                      # seen from its first state on
-                      crashed=st.get("currentAircraftStatus") == "CAS-CRASHED"
-                      or (touching and st.get("groundspeed-MPS", 0.0) < 0.3 and abs(st.get("roll-DEG", 0.0)) > 45.0))
+        roll_dd, pitch_dd = round(roll * 10), round(-inclination * 10)
+        yaw_dd = round(azimuth_to_yaw(azimuth) * 10) % 3600
+        if resting or status == "CAS-WAITINGTOLAUNCH":
+            # its accelerations mean nothing before the launch, and at rest it gives a noisy 0.9 g, which keeps INAV's
+            # landing detector from seeing the landing
+            acc = geo.gravity_mg(roll_dd, pitch_dd, yaw_dd)
+        else:
+            acc = (st.get("accelerationBodyAX-MPS2", 0.0) / geo.GRAVITY * 1000,
+                   -st.get("accelerationBodyAY-MPS2", 0.0) / geo.GRAVITY * 1000,
+                   -st.get("accelerationBodyAZ-MPS2", 0.0) / geo.GRAVITY * 1000)
         if resting:
-            # it gives a noisy 0.9 g, which keeps INAV's landing detector from seeing the landing, and wheel jitter as
-            # rates (1 deg/s on average), which INAV's attitude estimate integrates
-            return truth.still()
-        if st.get("currentAircraftStatus") == "CAS-WAITINGTOLAUNCH":
-            # its accelerations mean nothing before the launch, its rates do (a quad tipping over as it lifts off)
-            truth.acc_mg = truth.still().acc_mg
-        return truth
+            # wheel jitter as rates (1 deg/s on average), which INAV's attitude estimate integrates; before the launch
+            # its rates are real (a quad tipping over as it lifts off)
+            gyro = (0.0, 0.0, 0.0)
+        else:
+            # RealFlight's yaw rate is positive nose left, which is INAV's convention (measured in a turn)
+            gyro = (st.get("rollRate-DEGpSEC", 0.0), -st.get("pitchRate-DEGpSEC", 0.0), st.get("yawRate-DEGpSEC", 0.0))
+        return Truth(time=now, lat=lat, lon=lon, alt_asl=st.get("altitudeASL-MTR", 0.0), agl=st.get("altitudeAGL-MTR"),
+                     roll_dd=roll_dd, pitch_dd=pitch_dd, yaw_dd=yaw_dd, acc_mg=acc, gyro_dps=gyro, vel_ned=(v, -u, w),
+                     groundspeed=speed, course_deg=math.degrees(math.atan2(-u, v)) % 360.0,
+                     airspeed=st.get("airspeed-MPS", 0.0), vbat=st.get("batteryVoltage-VOLTS"),
+                     current=st.get("batteryCurrentDraw-AMPS"),
+                     # a crash, or a model lying on its side or back (RealFlight does not always call that one), seen
+                     # from its first state on
+                     crashed=status == "CAS-CRASHED" or (touching and speed < 0.3 and abs(roll) > 45.0))
 
     def rc(self):
         """RealFlight's own controller, channels 1-8, in us."""

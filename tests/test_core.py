@@ -1,4 +1,4 @@
-"""python -m unittest discover tests"""
+"""The core's tests, the same file in both repositories (python -m unittest discover tests)."""
 import argparse
 import struct
 import unittest
@@ -115,34 +115,27 @@ class Plans(unittest.TestCase):
             self.assertEqual(len(rc), 8)
             self.assertEqual(rc[4], 2000)             # armed: the switch stays up
 
+    def test_autotune_climbs_back_with_the_plans_throttle(self):
+        plan = plans.build("autotune", {"climb_throttle": 1650, "gear_up_ch7": 1000})
+        t = next(s[0] for s in plan if s[6].get("autotune")) + 0.1
+        memo = {}
+        rc, _, phase = plans.sticks(plan, t, False, 30.0, memo)          # under tune_min_agl: climbs back
+        self.assertEqual((phase, rc[2], rc[6], rc[7]), ("height back", 1650, 1000, 1500))
+        rc, _, phase = plans.sticks(plan, t, False, 70.0, memo)          # still under 60 + 25: keeps climbing
+        self.assertEqual(phase, "height back")
+        rc, _, phase = plans.sticks(plan, t, False, 90.0, memo)
+        self.assertNotEqual(phase, "height back")
+
 
 
 class Proxy(unittest.TestCase):
     def test_splitter_keeps_frames_whole(self):
         from inavsim import msp
-        a = msp.frame_v2(b"<", msp.MSP_SIMULATOR, b"\x02\x01" + bytes(60))
+        a = msp.request_v2(msp.MSP_SIMULATOR, b"\x02\x01" + bytes(60))
         b = b"$M<\x00\x65\x65"
         s = msp.Splitter()
         out = s.feed(b"junk" + a[:7]) + s.feed(a[7:] + b)
         self.assertEqual([(v, c, raw) for v, d, c, p, raw in out], [(2, msp.MSP_SIMULATOR, a), (1, 101, b)])
-
-
-class Profiles(unittest.TestCase):
-    def test_profile_fills_defaults_only(self):
-        import argparse
-        import os
-        from inavsim import profile
-        from inavsim.__main__ import common_arguments
-        from inavsim.backends.realflight import RealFlight
-        p = argparse.ArgumentParser()
-        common_arguments(p)
-        RealFlight.add_arguments(p)
-        o = p.parse_args(["--tcp", "127.0.0.1:5760", "--profile", "t28-120", "--reverse", "2"])
-        o.plan_params = {}
-        profile.apply(o, "realflight", p)
-        self.assertTrue(o.config[0].endswith(os.path.join("t28-120", "config.txt")))
-        self.assertEqual(o.reverse, "2")              # given here: wins over the profile
-        self.assertIn("rotate_pitch", o.plan_params)
 
 
 def encode_osd(screen, rows, cols, y, x, budget=80):
@@ -231,114 +224,6 @@ class Osd(unittest.TestCase):
         self.assertEqual(len(g[0]), 12 * 18)
         self.assertEqual(list(g[0][:5]), [0, 1, 2, 2, 2])
         self.assertEqual(set(g[1]), {1})
-
-
-class RealFlightParts(unittest.TestCase):
-    def test_ini_changes_keep_everything_else(self):
-        import os
-        import tempfile
-        from inavsim.backends.rf_session import Ini
-        fd, path = tempfile.mkstemp(suffix=".ini")
-        with os.fdopen(fd, "wb") as f:
-            f.write(b"[Main]\r\nA=INT:1\r\nB=STRING:\xe8\r\n\r\n[Pad]\r\nX=INT:2\r\n")
-        try:
-            ini = Ini(path)
-            ini.set("Main", "A", "INT:5")
-            ini.set("Main", "C", "BOOL:No")          # new key, its section exists
-            ini.set("Other", "D", "INT:7")           # new section
-            ini.delete("Main", "B")
-            ini.drop_section("Pad")
-            ini.save()
-            with open(path, "rb") as f:
-                raw = f.read()
-            self.assertEqual(raw, b"[Main]\r\nC=BOOL:No\r\nA=INT:5\r\n\r\n[Other]\r\nD=INT:7")
-            self.assertIsNone(Ini(path).get("Main", "B"))
-            self.assertFalse(os.path.exists(path + ".inavsim"))
-        finally:
-            os.remove(path)
-
-    def test_chanmap_and_outputs(self):
-        import argparse
-        from inavsim.backends.realflight import RealFlight, parse_chanmap
-        self.assertEqual(parse_chanmap("M01-03,S01-01"), [("M", 0, 2), ("S", 1, 0)])
-        with self.assertRaises(SystemExit):
-            parse_chanmap("M01-13")
-        p = argparse.ArgumentParser()
-        RealFlight.add_arguments(p)
-        o = p.parse_args(["--chanmap", "M01-03,S01-01,S02-02", "--reverse", "2"])
-        rf = RealFlight(o)
-        rf.set_outputs(None, [1500], [1000, 1250, 2000])
-        self.assertEqual(rf.pool.outputs[:3], [0.25, 0.0, 0.5])     # channel 2 reversed: 1 - 1.0
-        with self.assertRaises(SystemExit):
-            RealFlight(p.parse_args(["--reverse", "13"]))
-
-    def test_at_rest_only_while_still(self):
-        import argparse
-        from inavsim.backends.realflight import RealFlight
-        p = argparse.ArgumentParser()
-        RealFlight.add_arguments(p)
-        rf = RealFlight(p.parse_args([]))
-        states = []
-
-        class FakePool:
-            def wait_newer(self, t, timeout):
-                return states.pop(0) if states else None
-        rf.pool = FakePool()
-
-        def state(t, pitch, rate):
-            # RealFlight's own status until the model is airborne
-            return {"currentPhysicsTime-SEC": t, "isTouchingGround": "true", "groundspeed-MPS": 0.0,
-                    "inclination-DEG": pitch, "rollRate-DEGpSEC": rate, "accelerationBodyAZ-MPS2": -8.8,
-                    "currentAircraftStatus": "CAS-WAITINGTOLAUNCH"}
-        rates = []
-        for i in range(300):                    # 1 s still, its wheels' jitter as a roll rate
-            states.append(state(i / 300, 0.0, 1.5))
-            rates.append(rf.wait_state(0.0).gyro_dps[0])
-        self.assertEqual(rates[0], 1.5)
-        self.assertEqual(set(rates[100:]), {0.0})
-        for i in range(60):                     # tipping over at 30 deg/s, still on the ground
-            states.append(state(1 + i / 300, -i * 0.1, 30.0))
-            truth = rf.wait_state(0.0)
-            rates.append(truth.gyro_dps[0])
-        self.assertEqual(set(rates[306:]), {30.0})      # within 0.5 deg: 6 states of 3.3 ms
-        self.assertAlmostEqual(sum(a * a for a in truth.acc_mg) ** 0.5, 1000.0, 3)     # not RealFlight's 0.9 g
-
-    @staticmethod
-    def fed_realflight():
-        """A RealFlight backend fed states from a list; state() makes one, on the ground and still by default."""
-        import argparse
-        from inavsim.backends.realflight import RealFlight
-        p = argparse.ArgumentParser()
-        RealFlight.add_arguments(p)
-        rf = RealFlight(p.parse_args([]))
-        states = []
-
-        class FakePool:
-            def wait_newer(self, t, timeout):
-                return states.pop(0) if states else None
-        rf.pool = FakePool()
-
-        def feed(t, roll=0.0, azimuth=0.0, rate=1.5):
-            states.append({"currentPhysicsTime-SEC": t, "isTouchingGround": "true", "groundspeed-MPS": 0.0,
-                           "roll-DEG": roll, "azimuth-DEG": azimuth, "rollRate-DEGpSEC": rate,
-                           "accelerationBodyAZ-MPS2": -8.8})
-            return rf.wait_state(0.0)
-        return feed
-
-    def test_rest_across_north_and_after_a_reset(self):
-        feed = self.fed_realflight()
-        # still, the azimuth wavering across north
-        rates = [feed(50 + i / 300, azimuth=359.9 if i % 2 else 0.1).gyro_dps[0] for i in range(300)]
-        self.assertEqual(set(rates[100:]), {0.0})
-        # RealFlight reset: its physics time back to 0, the rest counted again from there
-        rates = [feed(i / 300).gyro_dps[0] for i in range(300)]
-        self.assertEqual(rates[0], 1.5)
-        self.assertEqual(set(rates[100:]), {0.0})
-
-    def test_lying_on_its_side_from_the_first_state(self):
-        feed = self.fed_realflight()
-        self.assertTrue(feed(5.0, roll=60.0).crashed)
-        self.assertFalse(self.fed_realflight()(5.0, roll=10.0).crashed)
 
 
 class Feed(unittest.TestCase):
@@ -431,7 +316,7 @@ class AttitudeCheck(unittest.TestCase):
         class FakeLink:
             def request(self, cmd, payload=b"", wait_s=0.5):
                 return struct.pack("<HHHHBI", 0, 0, sensors, 0, 0, 0)          # MSP2_INAV_STATUS
-        return runner.AttitudeCheck(FakeLink(), argparse.Namespace(mag_rotate=mag_rotate))
+        return runner.AttitudeCheck(FakeLink(), argparse.Namespace(mag_rotate=mag_rotate), lambda text: None, "sim")
 
     @staticmethod
     def reply(roll, pitch, yaw):
@@ -441,11 +326,11 @@ class AttitudeCheck(unittest.TestCase):
         frame = sf.SimFrame(flags=sf.ENABLE)
         frame.roll_dd, frame.pitch_dd, frame.yaw_dd = 5, 13, 3590
         check = self.check(sensors=1 | 4)                  # accelerometer and compass
-        check.feed(frame, self.reply(5, 13, 2700), 1.0, lambda text: None, "sim")
+        check.feed(frame, self.reply(5, 13, 2700), 1.0)
         self.assertIsNone(check.ready_at)                  # heading 89 deg off
         self.assertFalse(any(check.arm_switch(t / 10) for t in range(200)))
         self.assertIn("0/0/89 deg", check.why())
-        check.feed(frame, self.reply(-10, 40, 20), 6.0, lambda text: None, "sim")      # 3 deg across north
+        check.feed(frame, self.reply(-10, 40, 20), 6.0)      # 3 deg across north
         self.assertEqual(check.ready_at, 6.0)
         self.assertFalse(check.arm_switch(6.5))
         self.assertTrue(check.arm_switch(7.5))
@@ -453,7 +338,7 @@ class AttitudeCheck(unittest.TestCase):
     def test_heading_ignored_without_a_compass_or_turned_on_purpose(self):
         frame = sf.SimFrame(flags=sf.ENABLE)
         for check in (self.check(sensors=1), self.check(sensors=1 | 4, mag_rotate=30.0)):
-            check.feed(frame, self.reply(10, -10, 900), 2.0, lambda text: None, "sim")
+            check.feed(frame, self.reply(10, -10, 900), 2.0)
             self.assertEqual(check.ready_at, 2.0)
             self.assertTrue(check.arm_switch(4.5))       # never before 3 s into the flight
             self.assertFalse(check.arm_switch(2.5))

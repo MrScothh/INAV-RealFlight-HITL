@@ -7,6 +7,7 @@ back, line by line (RealFlight also keeps its flight statistics there, which a w
 that stops halfway leaves the json, and the next run, or python -m inavsim realflight-restore, puts the values back.
 
 A RealFlight already running is used as it is and left alone."""
+import collections
 import ctypes
 import io
 import json
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import time
 
+from .. import priority
 from .realflight import FlightAxis
 
 SIM = {
@@ -120,7 +122,7 @@ def even_propellers(model):
     factors = re.findall(r"^\s*BackTorqueFactor=FLOAT:([0-9.]+)", model, re.M)
     if len(factors) < 3:
         return model
-    common = max(set(factors), key=factors.count)
+    common = collections.Counter(factors).most_common(1)[0][0]       # a tie: the first in the file, every run
     return re.sub(r"^(\s*BackTorqueFactor=FLOAT:)[0-9.]+", lambda m: m.group(1) + common, model, flags=re.M)
 
 
@@ -188,10 +190,7 @@ class Ini:
 
 
 def realflight_running():
-    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq RealFlight64.exe", "/FO", "CSV", "/NH"],
-                         capture_output=True, text=True).stdout
-    pids = [int(m) for m in re.findall(r'"RealFlight64\.exe","(\d+)"', out)]
-    return pids
+    return priority.pids_of("RealFlight64.exe")
 
 
 _U32 = None
