@@ -11,7 +11,8 @@
       -30,
       0,
       20
-    ]
+    ],
+    "chanmap": "M01-03,S01-01,S02-02,S03-04,S04-07,S05-06"
   },
   "plan": {
     "takeoff_throttle": 1850,
@@ -21,7 +22,9 @@
     "climb_pitch": 1400,
     "climb_throttle": 1750,
     "cruise_throttle": 1500,
-    "cruise_pitch": 1490
+    "cruise_pitch": 1490,
+    "gear_up_ch7": 1000,
+    "gear_down_ch7": 1500
   },
   "airport": "RealFlight Ranch",
   "make_from": "E-flite T-28 Trojan 120cm (4S) (Manual)",

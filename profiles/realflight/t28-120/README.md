@@ -2,13 +2,14 @@
 
 RealFlight Evolution's stock **E-flite T-28 Trojan 120cm (4S)**, copied for INAV with `tools/make_inav_model.py`:
 servos straight on channels 1 aileron, 2 elevator, 3 throttle, 4 rudder (the nose wheel follows it), 6 flaps,
-7 retracts; no Spektrum controller, no expo, no low rates. Select the copy, "E-flite T-28 Trojan 120cm (4S) INAV",
-in RealFlight before flying.
+7 retracts; no Spektrum controller, no expo, no low rates. The profile makes the copy when it is missing and loads it.
 
-INAV drives channels 1-4 with its stabilised outputs (no `--chanmap`); the gear stays down and the flaps up.
+INAV's own mixer drives all six channels (`--chanmap M01-03,S01-01,S02-02,S03-04,S04-07,S05-06`). Channel 7 of the
+radio moves gear and flaps together: 1000 gear up and flaps up, 1500 gear down with half flaps, 2000 full flaps. The
+scripted flights take off and come back with the gear down and half flaps, and climb and cruise clean.
 
 ```
-python -m inavsim realflight --profile t28-120 --sitl <inav_SITL> --sitl-wsl <distro> --plan takeoff_rth --site 60
+python -m inavsim realflight --profile t28-120 --sitl <inav_SITL> --sitl-wsl <distro> --plan takeoff_rth
 ```
 
 ## How it was tuned
@@ -34,3 +35,13 @@ detected and INAV disarmed on its own.
 | `takeoff_rth` | `--sensor-noise --seed 3` | 8 m past the point, 1 m off, 15.8 m/s, sink 1.3 m/s | intact, disarmed |
 | `takeoff_failsafe` | `--sensor-noise` | the radio lost 25 s after arming: INAV's failsafe RTH and landing, 10 m past the point, 15.9 m/s, sink 1.3 m/s | intact, disarmed |
 | `takeoff_rth` | `--sensor-noise --fault gps_lost@20+15 --mag-current --baro-error 0.027` | GPS lost for 15 s in the climb; the barometer reading low makes it float: 42 m past the point, 14.2 m/s, sink 2.0 m/s | intact, disarmed |
+
+The flights above drove channels 1-4 only, with the gear down and the flaps up. With INAV's mixer on all six channels
+the gear retracts in the climb and the flaps come down to half for the landing, which lands about 1 m/s slower (the log's
+`sim_channels`: flaps 0.5 and gear 0 on the ground and in the RTH, flaps 0 and gear 1 in the climb):
+
+| Plan | Options | Touchdown (landing point 30 m before the start) | Result |
+|---|---|---|---|
+| `takeoff_rth` | `--sensor-noise --seed 1` | 10 m past the point, 2 m off the centre line, 14.5 m/s, sink from 2 m 1.05 m/s | intact, disarmed |
+| `takeoff_rth` | `--sensor-noise --seed 2` | 8 m past the point, 3 m off, 14.8 m/s, sink 1.08 m/s | intact, disarmed |
+| `takeoff_rth` | `--sensor-noise --seed 3` | 7 m past the point, 3 m off, 14.8 m/s, sink 1.09 m/s | intact, disarmed |

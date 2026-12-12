@@ -1,17 +1,24 @@
-# RealFlight's E-flite T-28 Trojan 120cm (4S), INAV copy (tools/make_inav_model.py), flown on channels 1-4 by INAV's
-# stabilised outputs. Modes as configs/airplane.txt.
+# RealFlight's E-flite T-28 Trojan 120cm (4S), INAV copy (tools/make_inav_model.py): INAV's mixer drives all six
+# channels (profile.json's chanmap: 1 ailerons, 2 elevator, 3 throttle, 4 rudder, 6 flaps, 7 retracts).
+# Modes as configs/airplane.txt.
 set receiver_type = SIM (SITL)
 feature GPS
 feature PWM_OUTPUT_ENABLE
 set gps_provider = FAKE
 set pitot_hardware = VIRTUAL
 set platform_type = AIRPLANE
+set has_flaps = ON
 mmix reset
 mmix 0 1.000 0.000 0.000 0.000
 smix reset
 smix 0 1 0 100 0 -1
 smix 1 2 1 100 0 -1
-smix 2 3 2 100 0 -1
+# RealFlight's rudder channel is high to the right, INAV's yaw positive to the left
+smix 2 3 2 -100 0 -1
+# channel 7 moves gear and flaps: 1000 gear up and flaps up, 1500 gear down with half flaps, 2000 full flaps
+smix 3 4 10 -200 0 -1
+smix 4 5 10 100 0 -1
+servo 4 1000 2000 1000 100
 aux 0 0 0 1700 2100
 aux 1 1 1 900 1300
 aux 2 11 1 1300 1700
