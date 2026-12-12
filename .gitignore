@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+sitl_run/
+*.csv
+*.log
+eeprom.bin

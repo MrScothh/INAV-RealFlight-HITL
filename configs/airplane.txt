@@ -1,0 +1,25 @@
+# INAV SITL as an aeroplane for inavsim's scripted flights.
+# Sticks over MSP_SIMULATOR (receiver SIM): AETR, channel 5 ARM, channel 6 flight mode (low ANGLE, middle NAV POSHOLD,
+# high MANUAL), channel 8 NAV RTH. GPS and airspeed come from the simulator.
+# With RealFlight, fly the INAV copy of a model (tools/make_inav_model.py) without --chanmap: INAV's stabilised roll,
+# pitch, yaw and throttle go to channels 1-4, so the mixer below only has to exist.
+set receiver_type = SIM (SITL)
+feature GPS
+feature PWM_OUTPUT_ENABLE
+set gps_provider = FAKE
+set pitot_hardware = VIRTUAL
+set platform_type = AIRPLANE
+mmix reset
+mmix 0 1.000 0.000 0.000 0.000
+smix reset
+smix 0 1 0 100 0 -1
+smix 1 2 1 100 0 -1
+smix 2 3 2 100 0 -1
+aux 0 0 0 1700 2100
+aux 1 1 1 900 1300
+aux 2 11 1 1300 1700
+aux 3 12 1 1700 2100
+aux 4 10 3 1700 2100
+set failsafe_procedure = RTH
+set nav_rth_allow_landing = ALWAYS
+set nav_rth_altitude = 5000

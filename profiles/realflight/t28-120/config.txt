@@ -1,0 +1,34 @@
+# RealFlight's E-flite T-28 Trojan 120cm (4S), INAV copy (tools/make_inav_model.py), flown on channels 1-4 by INAV's
+# stabilised outputs. Modes as configs/airplane.txt.
+set receiver_type = SIM (SITL)
+feature GPS
+feature PWM_OUTPUT_ENABLE
+set gps_provider = FAKE
+set pitot_hardware = VIRTUAL
+set platform_type = AIRPLANE
+mmix reset
+mmix 0 1.000 0.000 0.000 0.000
+smix reset
+smix 0 1 0 100 0 -1
+smix 1 2 1 100 0 -1
+smix 2 3 2 100 0 -1
+aux 0 0 0 1700 2100
+aux 1 1 1 900 1300
+aux 2 11 1 1300 1700
+aux 3 12 1 1700 2100
+aux 4 10 3 1700 2100
+# rates and gains: INAV's defaults until AUTO TUNE has flown (lower pitch rates left the elevator too weak to rotate)
+# throttle and speeds measured in RealFlight (level flight)
+set nav_fw_cruise_thr = 1450
+set nav_fw_min_thr = 1100
+set nav_fw_max_thr = 1800
+set tpa_breakpoint = 1450
+set fw_reference_airspeed = 1500
+# a 1.2 m aeroplane: tighter circles; the landing circuit at 20 m (the profile's --site) clears the trees around
+# RealFlight Ranch, and a 200 m final from there keeps the slope at 6 degrees
+set nav_fw_loiter_radius = 4000
+set nav_fw_land_approach_length = 20000
+set nav_fw_alt_control_response = 100
+set failsafe_procedure = RTH
+set nav_rth_allow_landing = ALWAYS
+set nav_rth_altitude = 4000

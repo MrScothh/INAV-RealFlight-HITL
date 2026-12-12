@@ -1,0 +1,22 @@
+# ArduPilot's RealFlight Quadcopter X (FlightAxis): motor N on channel N in ArduPilot's order (1 front right,
+# 2 rear left, 3 front left, 4 rear right); the profile's --chanmap puts INAV's motors there. Modes as
+# configs/multirotor.txt.
+set receiver_type = SIM (SITL)
+feature GPS
+feature PWM_OUTPUT_ENABLE
+set gps_provider = FAKE
+set platform_type = MULTIROTOR
+mmix reset
+mmix 0 1.000 -1.000 1.000 -1.000
+mmix 1 1.000 -1.000 -1.000 1.000
+mmix 2 1.000 1.000 1.000 1.000
+mmix 3 1.000 1.000 -1.000 -1.000
+aux 0 0 0 1700 2100
+aux 1 1 1 900 1300
+aux 2 11 1 1300 2100
+aux 3 10 3 1700 2100
+# ArduPilot's tune for this model hovers at 36 % thrust
+set nav_mc_hover_thr = 1360
+set failsafe_procedure = RTH
+set nav_rth_allow_landing = ALWAYS
+set nav_rth_altitude = 2000

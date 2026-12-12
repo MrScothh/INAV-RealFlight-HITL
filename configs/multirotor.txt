@@ -1,0 +1,21 @@
+# INAV SITL as a quad X for inavsim's scripted flights.
+# Sticks over MSP_SIMULATOR (receiver SIM): AETR, channel 5 ARM, channel 6 flight mode (low ANGLE, middle NAV POSHOLD),
+# channel 8 NAV RTH. GPS comes from the simulator.
+# With RealFlight, give --chanmap with the model's motor channels, e.g. --chanmap M01-01,M02-02,M03-03,M04-04 in
+# INAV's motor order (1 rear right, 2 front right, 3 rear left, 4 front left).
+set receiver_type = SIM (SITL)
+feature GPS
+feature PWM_OUTPUT_ENABLE
+set gps_provider = FAKE
+set platform_type = MULTIROTOR
+mmix reset
+mmix 0 1.000 -1.000 1.000 -1.000
+mmix 1 1.000 -1.000 -1.000 1.000
+mmix 2 1.000 1.000 1.000 1.000
+mmix 3 1.000 1.000 -1.000 -1.000
+aux 0 0 0 1700 2100
+aux 1 1 1 900 1300
+aux 2 11 1 1300 2100
+aux 3 10 3 1700 2100
+set failsafe_procedure = RTH
+set nav_rth_allow_landing = ALWAYS

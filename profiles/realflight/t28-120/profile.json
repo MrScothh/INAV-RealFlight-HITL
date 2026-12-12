@@ -1,0 +1,29 @@
+{
+  "simulator": "realflight",
+  "model": "E-flite T-28 Trojan 120cm (4S) INAV",
+  "description": "1.2 m T-28 with retracts and flaps, 4S",
+  "source": "RealFlight Evolution's stock E-flite T-28 Trojan 120cm (4S), copied by tools/make_inav_model.py",
+  "configs": [
+    "config.txt"
+  ],
+  "options": {
+    "site": [
+      -30,
+      0,
+      20
+    ]
+  },
+  "plan": {
+    "takeoff_throttle": 1850,
+    "rotate_at": 2.5,
+    "rotate_pitch": 1300,
+    "climb_at": 8.0,
+    "climb_pitch": 1400,
+    "climb_throttle": 1750,
+    "cruise_throttle": 1500,
+    "cruise_pitch": 1490
+  },
+  "airport": "RealFlight Ranch",
+  "make_from": "E-flite T-28 Trojan 120cm (4S) (Manual)",
+  "notes": "At RealFlight Ranch the landing point is 30 m before the start: it touches down about 20 m past it and rolls about 70 m, and an obstacle stands 91 m past the start."
+}

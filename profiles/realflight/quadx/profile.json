@@ -1,0 +1,18 @@
+{
+  "simulator": "realflight",
+  "model": "Quadcopter X INAV",
+  "description": "450-class quad X, 3S, motors straight on channels 1-4",
+  "source": "ArduPilot's RealFlight model for FlightAxis (SITL_Models, Released_Models/Multicopters/QuadCopterX)",
+  "download": "https://raw.githubusercontent.com/ArduPilot/SITL_Models/master/RealFlight/Released_Models/Multicopters/QuadCopterX/QuadcopterX-flightaxis_AV.RFX",
+  "airport": "RealFlight Ranch",
+  "configs": [
+    "config.txt"
+  ],
+  "options": {
+    "chanmap": "M01-04,M02-01,M03-02,M04-03"
+  },
+  "plan": {
+    "hover_climb": 1800,
+    "hover_climb_s": 6.0
+  }
+}

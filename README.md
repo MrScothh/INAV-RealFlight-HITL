@@ -1,0 +1,198 @@
+# INAV-Sim
+
+Fly INAV on a flight simulator, as **SITL** (INAV's SITL, started and configured by the tool) or **HITL** (a real
+flight controller on USB), with scripted flights, sensor error models and fault injection.
+
+For **RealFlight** 9.5S and Evolution, through RealFlight Link. The same scripted flights, sensor models and faults
+for X-Plane are in [INAV-X-Plane-HITL-T28](https://github.com/MrScothh/INAV-X-Plane-HITL-T28).
+
+```
+python -m inavsim realflight --profile t28-120 --sitl inav_SITL --sitl-wsl Ubuntu \
+       --plan takeoff_rth --site 60 --sensor-noise --fault gps_lost@60+20 --log flight.csv
+```
+
+That one line starts INAV's SITL, loads the T-28 profile's configuration, connects RealFlight, takes off, loses the
+GPS for 20 s, comes home, lands on a safehome placed 60 m down the runway, and logs every frame.
+
+## What it does
+
+- **SITL or HITL, same tool.** `--sitl EXE` starts INAV's SITL (its own TCP port and eeprom, no `--sim`), `--tcp`
+  joins a SITL you started, `--port COM3` flies a flight controller. In every case INAV gets the simulated sensors over
+  `MSP_SIMULATOR`, the protocol of the INAV X-Plane HITL plugin, and answers with its outputs.
+- **Fast link to RealFlight.** RealFlight answers each request after its next frame, and a connection then waits on
+  Windows' 15.6 ms timer: one connection gets about 100 states a second. A pool of kept-alive connections gets every
+  physics step, about 300 a second at 300 FPS.
+- **Aircraft profiles.** A simulator model flies well with INAV only with a configuration tuned on it:
+  `profiles/<simulator>/<name>/` holds that configuration, the simulator options and the numbers the scripted flights
+  need, and `--profile <name>` applies them all. [docs/REALFLIGHT_MODELS.md](docs/REALFLIGHT_MODELS.md) shows how to
+  make the INAV copy of a RealFlight model and tune a profile on it (AUTO TUNE included).
+- **Configuration from a file.** `--config FILE` sends CLI commands and saves before the flight
+  (`configs/airplane.txt`, `configs/multirotor.txt`); `--save-diff FILE` keeps INAV's diff after it.
+- **Scripted flights** (`--plan`): take-offs, RTH, failsafe, hover, for aeroplanes and multirotors, flown through the
+  SIM receiver; the tool cycles the arm switch until INAV arms and prints what blocks it meanwhile.
+- **Sensor error models** measured on a real aeroplane: noise, compass disturbed by the motor current, barometer
+  errors with airspeed and near the ground, GPS latency.
+- **Faults** at a time after arming or at a navigation state: GPS lost, frozen, jumping, drifting; pitot failed or
+  stuck; compass dead; barometer stuck; rangefinder blind; radio failsafe.
+- **Landing site** (`--site`): safehome 1 and its fixed-wing approach placed ahead of the model, the board's own put
+  back after the flight.
+- **CSV log** of every frame: what INAV was sent, its outputs, its attitude and its debug values.
+
+## Requirements
+
+- Python 3.8 or newer; `pip install pyserial` for HITL.
+- RealFlight 9.5S or Evolution on Windows; the tool turns RealFlight Link on for its runs (by hand: Settings >
+  Physics > Quality > RealFlight Link enabled). `pip install vgamepad` if no game controller is connected.
+- For SITL: an INAV SITL build. The INAV Configurator ships them in `resources/sitl/<windows|linux|macos>/`, or build
+  one with `cmake -DSITL=ON`.
+- For HITL: a flight controller with INAV; **remove the propellers**, since the motors follow INAV's outputs.
+
+## INAV's SITL on Windows: use WSL
+
+The Windows build of INAV's SITL sleeps in steps of Windows' 15.6 ms timer. Measured with the Configurator's build:
+main loop 15 100 us (66 Hz), and INAV reports `SYSTEM_OVERLOADED`, which blocks arming for a while and flies badly.
+The Linux build of the same version, run inside WSL, measured 501 us.
+
+`--sitl-wsl DISTRO` runs the Linux build in that WSL distribution and reaches it on the WSL address (forwarding of
+`localhost` from Windows to WSL is not always on):
+
+```
+python -m inavsim realflight --sitl <Configurator>/resources/sitl/linux/inav_SITL --sitl-wsl Ubuntu ...
+```
+
+`wsl.exe -l -v` lists the distributions. Without `--sitl-wsl` the tool warns when the SITL's loop is slow.
+
+## RealFlight
+
+**Started and put back for you.** When RealFlight is closed, the tool starts it itself (from its Steam library or
+Program Files) with what INAV needs, and puts the user's own settings back when the flight ends:
+
+- RealFlight Link on, no pause when RealFlight loses the focus, none of the dialogs that hold the simulation at start-up
+  or at exit, the profile's model and airport;
+- lighter graphics for the run (`--rf-graphics fast`: shadows, anti-aliasing, bloom and water effects off): RealFlight
+  runs one physics step per frame, so more frames are more states for INAV (about 240 a second here, against 110-160);
+- a virtual game controller when none is connected (`pip install vgamepad`, with the ViGEmBus driver), since
+  RealFlight wants one.
+
+RealFlight writes its whole settings file when it exits, so the tool changes it only while RealFlight is closed: the
+values it changes are saved to `inavsim-restore.json` next to `RealFlight64.ini`, and put back line by line once
+RealFlight has exited (its flight statistics, in the same file, are kept). If RealFlight hits an internal error during
+a run, the tool declines the error report it offers, ends the flight and puts everything back the same way. A run
+stopped halfway leaves the json; the next run, or `python -m inavsim realflight-restore`, puts the values back. A
+RealFlight you started yourself is used as it is and left alone, and `--rf-manage off` never touches it.
+
+**The model.** INAV must drive the control surfaces directly, as INAV's own RealFlight support asks. Many RealFlight
+models put a simulated flight controller (AS3X/SAFE), mixers, expo and low rates between the receiver and the servos,
+and those fight INAV. A profile installs its model in `CustomVehicles` when missing: it makes the INAV copy of the
+stock model with `tools/make_inav_model.py`, or downloads an autopilot-ready model. By hand:
+
+```
+python tools/make_inav_model.py "%USERPROFILE%\Documents\RealFlight Evolution\Vehicles\CustomVehicles\<model>.rfvehicle"
+```
+
+[docs/REALFLIGHT_MODELS.md](docs/REALFLIGHT_MODELS.md) explains the copy and how to tune a profile on it.
+
+**Outputs.** Without `--chanmap`, INAV's stabilised roll, pitch, throttle and yaw go to channels 1-4 (what the X-Plane
+plugin does). With `--chanmap` INAV's own mixer outputs go to the channels, written as INAV's SITL writes them: `M01-03`
+is motor 1 on channel 3, `S01-01` servo 1 (numbered as in `smix`) on channel 1. Multirotors need `--chanmap`.
+
+**Flaps and gear** without `--chanmap`: `--flaps-servo N` and `--gear-servo N` read those servos from INAV.
+
+**On the ground** RealFlight reports about 0.9 g at rest; the tool sends INAV 1 g there, as a real accelerometer would,
+or INAV's landing detector never sees the landing and never disarms.
+
+## Running
+
+```
+python -m inavsim realflight --sitl EXE [--sitl-wsl DISTRO] --config configs/airplane.txt --plan takeoff_rth
+python -m inavsim realflight --tcp 127.0.0.1:5760            # a SITL you started without --sim
+python -m inavsim realflight --port COM3                     # HITL, the radio bound to the board
+python -m inavsim realflight --port COM3 --rc sim            # HITL, RealFlight's controller as the receiver
+python -m inavsim plans                                      # the scripted flights
+python -m inavsim faults                                     # the faults
+python -m inavsim realflight --help                          # every option
+```
+
+HITL starts with the first frame and ends when the tool stops (Ctrl-C). With `--plan` or `--rc sim` the board needs
+`receiver_type = SIM (SITL)`.
+
+## Scripted flights
+
+| Plan | Flight |
+|---|---|
+| `takeoff_rth` | aeroplane: runway take-off, climb, RTH with INAV's landing |
+| `takeoff_failsafe` | aeroplane: runway take-off, climb, then the radio lost |
+| `takeoff_circuit` | aeroplane: take-off, a turn out, cruise, then RTH |
+| `takeoff_cruise` | aeroplane: take-off and straight cruise |
+| `hover_rth` | multirotor: climb and hover in POSHOLD, then RTH with landing |
+| `hover_failsafe` | multirotor: climb and hover in POSHOLD, then the radio lost |
+| `hover` | multirotor: climb and hover in POSHOLD |
+
+Channels: 1-4 AETR, 5 ARM, 6 flight mode (low ANGLE, middle NAV POSHOLD, high MANUAL), 7 gear up, 8 NAV RTH; the
+files in `configs/` set the modes that way. A flight ends when its plan does, when INAV disarms after landing, at
+`--duration`, or with Ctrl-C. Plans are lists in `inavsim/plans.py`.
+
+## Sensor models
+
+| Option | Effect |
+|---|---|
+| `--sensor-noise` | gyro, accelerometer, barometer and compass noise measured on a 1.2 m aeroplane, growing with the throttle |
+| `--mag-current` | the compass moved by the motor current, as measured on that aeroplane |
+| `--mag-rotate DEG` | the compass turned about its z axis (a crooked mount) |
+| `--baro-error K` | the barometer K m low per (m/s)^2 of airspeed (a static port in the airflow; that aeroplane: 0.027) |
+| `--baro-ground E,H` | the barometer E m low on the ground, 0 at H m |
+| `--baro-noise SIGMA[,TAU]` | correlated barometer noise |
+| `--gps-delay S` | the GPS S seconds late |
+| `--no-pitot` | no airspeed sensor (INAV's virtual pitot can still run) |
+| `--rangefinder` | the height over the ground as a rangefinder, up to 10 m |
+| `--current-sensor` | the simulator's battery current |
+| `--use-imu` | INAV computes its attitude from the simulated gyro and accelerometer instead of taking the simulator's |
+
+## Faults
+
+`--fault NAME@WHEN[+S]`, repeatable or comma separated. `WHEN` is seconds after arming, or `state:N` for the moment
+INAV's debug value 0 equals N (with `debug_mode = AUTOLAND`, a landing state). `+S` ends it after S seconds.
+
+| Fault | Effect |
+|---|---|
+| `gps_lost` | no more fixes (GPS timeout) |
+| `gps_frozen` | the same fix sent again and again |
+| `gps_jump` | the position jumps 100 m north |
+| `gps_drift` | the position drifts north at 1 m/s, the velocity stays true |
+| `gps_altitude` | the GPS altitude 50 m high |
+| `pitot_failure` | the airspeed sensor reports a failure |
+| `pitot_stuck` | the airspeed stuck at 64 km/h |
+| `mag_zero` | the compass reads zero |
+| `baro_stuck` | the barometer stuck at its last reading |
+| `rangefinder_failure` | the rangefinder sees nothing |
+| `failsafe` | the radio link lost |
+
+## Log
+
+`--log flight.csv`, one row per frame: time, physics time, plan phase, armed, position, altitude, height over the
+ground, airspeed, ground speed, the attitude, accelerations and rates sent, pressure, the barometer error added, new
+GPS, rangefinder, the faults on, INAV's four outputs, the throttle stick, INAV's attitude and its eight debug values
+(one is refreshed per frame).
+
+## How it works
+
+```
+simulator state ──> Truth (INAV's axes and units) ──> sensor frame ──> error models, faults ──> MSP_SIMULATOR ──> INAV
+simulator model <── channels (axes or --chanmap) <── INAV's outputs, MSP_MOTOR / MSP_SERVO <──────────────────────┘
+```
+
+`inavsim/backends/` holds one module per simulator; everything else is shared: `msp.py` (the link), `simframe.py` (the
+frame INAV reads, in both formats), `sensors.py` (truth to sensors, error models, faults), `plans.py`, `faults.py`,
+`sitl.py`, `cli.py`, `site.py` and `runner.py` (the flight loop). `python -m unittest discover tests` runs the tests.
+
+## Limits
+
+- RealFlight Link can put the model back on its start position (`--reset`) but not move it: flights start where the
+  model stands.
+- The wind is set in RealFlight's Environment menu; RealFlight Link cannot change it.
+- RealFlight's terrain sits where INAV's SITL places it (the Sierra Nevada in Spain): the compass field and the
+  coordinates are those of that place.
+
+## License
+
+MIT, see `LICENSE`.
