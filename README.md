@@ -52,6 +52,18 @@ the runway, puts RealFlight's settings back and logs every frame.
   one with `cmake -DSITL=ON`.
 - For HITL: a flight controller with INAV; **remove the propellers**, since the motors follow INAV's outputs.
 
+## INAV versions
+
+The tool reads INAV's version when it connects and talks to it in the frame format it reads.
+
+| INAV | Frame | What the simulator gives INAV |
+|---|---|---|
+| 9.1 and later | format 3 | everything: the sticks, the rangefinder, the current sensor and the failsafe flag travel in the frame |
+| with [#12326](https://github.com/iNavFlight/inav/pull/12326) | format 3 | the same, and INAV's motor and servo outputs come back in its reply |
+| 8.0 and 9.0 | format 2 | the sticks over MSP_SET_RAW_RC (the tool sets `receiver_type = MSP` for scripted flights and `--rc sim`), the radio lost by holding them back; no rangefinder or current sensor (a rangefinder INAV has then reports a hardware failure and refuses to arm) |
+
+INAV 8's SITL takes no other TCP port than 5760.
+
 ## INAV's SITL on Windows: use WSL
 
 The Windows build of INAV's SITL sleeps in steps of Windows' 15.6 ms timer. Measured with the Configurator's build:
@@ -246,8 +258,9 @@ simulator model <── channels (axes or --chanmap) <── INAV's outputs, mot
 ```
 
 Motor and servo outputs (`--chanmap`, gear, flaps) come in INAV's reply when the firmware has them there
-([#12326](https://github.com/iNavFlight/inav/pull/12326), asked for with the `OUTPUTS` flag of format 3); with an older
-firmware the tool asks for them with MSP_MOTOR and MSP_SERVO, an extra command each per frame.
+([#12326](https://github.com/iNavFlight/inav/pull/12326), asked for with the `OUTPUTS` flag of format 3); otherwise the
+tool asks for them with MSP_MOTOR, every frame, and MSP_SERVO, every frame for servos on `--chanmap` and ten times a
+second for gear and flaps.
 
 `inavsim/backends/` holds one module per simulator; everything else is shared: `msp.py` (the link), `simframe.py` (the
 frame INAV reads, in both formats), `sensors.py` (truth to sensors, error models, faults), `plans.py`, `faults.py`,
