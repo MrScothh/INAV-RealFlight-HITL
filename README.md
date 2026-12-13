@@ -176,6 +176,7 @@ gone, that page divides by zero cells, which stops a SITL on a PC (a flight cont
 | `autotune` | aeroplane: take-off, AUTO TUNE manoeuvres in ANGLE on each axis (FF), then RTH (`configs/autotune_airplane.txt`) |
 | `hover_rth` | multirotor: climb and hover in POSHOLD, then RTH with landing |
 | `hover_failsafe` | multirotor: climb and hover in POSHOLD, then the radio lost |
+| `hover_land` | multirotor: climb and hover in POSHOLD, then land there with the throttle stick at the bottom |
 | `hover` | multirotor: climb and hover in POSHOLD |
 
 Channels: 1-4 AETR, 5 ARM, 6 flight mode (low ANGLE, middle NAV POSHOLD, high MANUAL), 7 gear (and flaps), 8 NAV RTH
@@ -196,6 +197,9 @@ stopped on the ground (exit code 1). Plans are lists in `inavsim/plans.py`.
 | `--gps-delay S` | the GPS S seconds late |
 | `--no-pitot` | no airspeed sensor (INAV's virtual pitot can still run) |
 | `--rangefinder` | the height over the ground as a rangefinder, up to 10 m (on by itself when INAV has a rangefinder: without readings it reports a hardware failure and refuses to arm) |
+| `--range-offset CM` | the rangefinder reads CM more (one mounted high: what it reads on the ground) |
+| `--range-min CM` | under CM the rangefinder sees nothing (a sensor too close to the ground) |
+| `--range-noise CM` | rangefinder noise, standard deviation |
 | `--current-sensor` | the simulator's battery current |
 | `--no-use-imu` | INAV takes the simulator's attitude as it is, instead of estimating it from the simulated gyro and accelerometer as on a real board (the default) |
 
