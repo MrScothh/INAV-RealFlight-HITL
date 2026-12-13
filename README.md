@@ -64,6 +64,14 @@ The tool reads INAV's version when it connects and talks to it in the frame form
 
 INAV 8's SITL takes no other TCP port than 5760.
 
+In HITL the board's serial link sets the pace: INAV answers one MSP command per run of its serial task, 100 a second,
+unless it has the HITL serial changes ([#12323](https://github.com/iNavFlight/inav/pull/12323),
+[#12324](https://github.com/iNavFlight/inav/pull/12324), [#12325](https://github.com/iNavFlight/inav/pull/12325)).
+Measured on a TBS Lucid H7 Wing with the quad profile: 30 frames a second on INAV 9.0.1, 50 on 10.0, 100 with the
+outputs in the reply (#12326), 230 with the HITL changes. A multirotor needs the last: at 100 its attitude loop
+oscillates and it tips over at take-off, and the tool says so before arming. Aeroplanes fly at the slower rates (the
+T-28 profile at 33 frames a second on 10.0). A SITL has no such limit.
+
 ## INAV's SITL on Windows: use WSL
 
 The Windows build of INAV's SITL sleeps in steps of Windows' 15.6 ms timer. Measured with the Configurator's build:

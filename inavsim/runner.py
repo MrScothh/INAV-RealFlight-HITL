@@ -85,6 +85,7 @@ SENSOR_MAG, SENSOR_RANGEFINDER = 1 << 2, 1 << 4      # MSP2_INAV_STATUS's sensor
 
 
 MSP_FC_VERSION = 3
+HITL_MULTIROTOR_FPS = 150      # measured: a quad tipped over at 100 frames/s on a TBS Lucid H7, flew at 230
 MSP_SET_RAW_RC = 200
 FAKE_RANGEFINDER = re.compile(r"set\s+rangefinder_hardware\s*=\s*fake", re.IGNORECASE)
 
@@ -358,6 +359,7 @@ def run(backend, o):
     debug = [0] * 8
     servos, motors = [], []
     outputs_in_reply = False
+    rate_checked = False
     last_servo = last_status = 0.0
     armed = False
     armed_at = None
@@ -472,6 +474,13 @@ def run(backend, o):
                 missed += 1
                 continue
             frames += 1
+            if not rate_checked and t >= 3.0:
+                rate_checked = True
+                rate = frames / max(now - report, 1e-3)
+                if o.port and not reply.airplane and rate < HITL_MULTIROTOR_FPS:
+                    log("WARNING: INAV answers %.0f frames/s over its serial link: a multirotor in HITL needs about 200, "
+                        "or its attitude loop oscillates and it tips over at take-off. A board without INAV's HITL "
+                        "serial changes (#12323-#12325) answers one MSP command per serial run" % rate)
             if reply.motors is not None:
                 if not outputs_in_reply:
                     log("INAV sends its motor and servo outputs in the reply")
