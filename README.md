@@ -238,8 +238,12 @@ GPS, rangefinder, the faults on, INAV's four outputs, the throttle stick, INAV's
 
 ```
 simulator state ──> Truth (INAV's axes and units) ──> sensor frame ──> error models, faults ──> MSP_SIMULATOR ──> INAV
-simulator model <── channels (axes or --chanmap) <── INAV's outputs, MSP_MOTOR / MSP_SERVO <──────────────────────┘
+simulator model <── channels (axes or --chanmap) <── INAV's outputs, motors and servos <──────────────────────────┘
 ```
+
+Motor and servo outputs (`--chanmap`, gear, flaps) come in INAV's reply when the firmware has them there
+([#12326](https://github.com/iNavFlight/inav/pull/12326), asked for with the `OUTPUTS` flag of format 3); with an older
+firmware the tool asks for them with MSP_MOTOR and MSP_SERVO, an extra command each per frame.
 
 `inavsim/backends/` holds one module per simulator; everything else is shared: `msp.py` (the link), `simframe.py` (the
 frame INAV reads, in both formats), `sensors.py` (truth to sensors, error models, faults), `plans.py`, `faults.py`,
