@@ -103,6 +103,31 @@ class RealFlightParts(unittest.TestCase):
         self.assertEqual(rates[0], 1.5)
         self.assertEqual(set(rates[100:]), {0.0})
 
+    def test_touchdown_felt_on_the_accelerometer(self):
+        import argparse
+        from inavsim.backends.realflight import RealFlight
+        p = argparse.ArgumentParser()
+        RealFlight.add_arguments(p)
+        rf = RealFlight(p.parse_args([]))
+        states = []
+
+        class FakePool:
+            def wait_newer(self, t, timeout):
+                return states.pop(0) if states else None
+        rf.pool = FakePool()
+
+        def feed(t, touching, down, az):
+            states.append({"currentPhysicsTime-SEC": t, "isTouchingGround": touching, "velocityWorldW-MPS": down,
+                           "accelerationBodyAZ-MPS2": az, "groundspeed-MPS": 0.0})
+            return rf.wait_state(0.0).acc_mg[2]
+        air = [feed(i / 250, "false", 0.5, -9.81) for i in range(50)]          # descending at 0.5 m/s
+        self.assertAlmostEqual(air[-1], 1000.0, 0)                             # in the air: RealFlight's own
+        ground = [feed(0.2 + i / 250, "true", 0.0, -8.8) for i in range(1, 30)]   # stopped by the ground
+        # the 0.5 m/s stop within 40 ms is 1.3 g more, not RealFlight's 0.9 g
+        self.assertGreater(max(ground[:10]), 2000.0)
+        self.assertAlmostEqual(sum(ground[:10]) / 10 - 1000.0, 0.5 / 0.04 / 9.80665 * 1000, -2)
+        self.assertAlmostEqual(ground[20], 1000.0, 0)                          # then 1 g, still touching
+
     def test_lying_on_its_side_from_the_first_state(self):
         feed = self.fed_realflight()
         self.assertTrue(feed(5.0, roll=60.0).crashed)

@@ -3,6 +3,7 @@
 RealFlight answers a request after its next frame, but each connection then waits on Windows' 15.6 ms timer: one
 connection gets about 100 states a second. A pool of kept-alive connections gets every physics step RealFlight makes,
 one per frame (about 300 a second at 300 FPS)."""
+import collections
 import http.client
 import math
 import re
@@ -16,6 +17,9 @@ PORT = 18083
 # RealFlight's terrain is the Sierra Nevada; its (0, 0) where INAV's SITL places it
 ORIGIN_LAT = 36.910610
 ORIGIN_LON = -2.876605
+# on the ground the accelerations come from the velocity over this long: RealFlight's own miss the touchdown's impact
+# and read 0.73-0.9 g; over one state its wheels' bounce is noise of 1 g, over 40 ms as much as RealFlight's own
+ACC_BASELINE_S = 0.04
 
 
 class FlightAxis:
@@ -230,6 +234,7 @@ class RealFlight:
         self.physics_time = -1.0
         self.last = None
         self.rest_attitude = self.rest_since = None
+        self.velocities = collections.deque()      # (physics time, velocity NED) for the accelerations on the ground
         self.last_seen = self.last_check = 0.0
         self.failed = None
         self.camera_before = None
@@ -324,7 +329,19 @@ class RealFlight:
         resting = touching and now - self.rest_since > 0.3
         roll_dd, pitch_dd = round(roll * 10), round(-inclination * 10)
         yaw_dd = round(azimuth_to_yaw(azimuth) * 10) % 3600
-        if resting or status == "CAS-WAITINGTOLAUNCH":
+        velocity = (v, -u, w)
+        if self.velocities and now < self.velocities[-1][0]:
+            self.velocities.clear()
+        self.velocities.append((now, velocity))
+        while len(self.velocities) > 2 and now - self.velocities[1][0] >= ACC_BASELINE_S:
+            self.velocities.popleft()
+        then, before = self.velocities[0]
+        if touching and not resting and now > then:
+            # the specific force of the model's own motion: what an accelerometer reads, the touchdown's impact included
+            a = [(x - y) / (now - then) / geo.GRAVITY * 1000 for x, y in zip(velocity, before)]
+            acc = tuple(geo.earth_to_body((a[0], a[1], 1000.0 - a[2]),
+                                          geo.quaternion_from_rpy(roll_dd, pitch_dd, yaw_dd)))
+        elif resting or status == "CAS-WAITINGTOLAUNCH":
             # its accelerations mean nothing before the launch, and at rest it gives a noisy 0.9 g, which keeps INAV's
             # landing detector from seeing the landing
             acc = geo.gravity_mg(roll_dd, pitch_dd, yaw_dd)
@@ -340,7 +357,7 @@ class RealFlight:
             # RealFlight's yaw rate is positive nose left, which is INAV's convention (measured in a turn)
             gyro = (st.get("rollRate-DEGpSEC", 0.0), -st.get("pitchRate-DEGpSEC", 0.0), st.get("yawRate-DEGpSEC", 0.0))
         return Truth(time=now, lat=lat, lon=lon, alt_asl=st.get("altitudeASL-MTR", 0.0), agl=st.get("altitudeAGL-MTR"),
-                     roll_dd=roll_dd, pitch_dd=pitch_dd, yaw_dd=yaw_dd, acc_mg=acc, gyro_dps=gyro, vel_ned=(v, -u, w),
+                     roll_dd=roll_dd, pitch_dd=pitch_dd, yaw_dd=yaw_dd, acc_mg=acc, gyro_dps=gyro, vel_ned=velocity,
                      groundspeed=speed, course_deg=math.degrees(math.atan2(-u, v)) % 360.0,
                      airspeed=st.get("airspeed-MPS", 0.0), vbat=st.get("batteryVoltage-VOLTS"),
                      current=st.get("batteryCurrentDraw-AMPS"),

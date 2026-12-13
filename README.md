@@ -111,7 +111,10 @@ is motor 1 on channel 3, `S01-01` servo 1 (numbered as in `smix`) on channel 1. 
 
 **On the ground** RealFlight reports a noisy 0.9 g at rest, and its wheels' jitter as rates (1 deg/s on average);
 the tool sends INAV a model at rest as standing still, gravity alone turned with its attitude and no rotation, as real
-sensors would read it. Otherwise INAV's landing detector does not see the landing, and its attitude drifts.
+sensors would read it. Otherwise INAV's landing detector does not see the landing, and its attitude drifts. While the
+model touches the ground and moves, RealFlight's accelerations miss the touchdown's impact and read 0.73-0.9 g on a
+take-off roll: the tool sends the specific force of the model's own motion instead (its velocity over 40 ms), which in
+the air matches RealFlight's accelerations to 2-9 mg.
 
 **Stalls** RealFlight's physics can stop for a moment (0.4-1.4 s measured, with the PC in use). In HITL INAV keeps the
 last rates it was sent and integrates them meanwhile: 58 deg of roll in 1.4 s on a rollout. While the physics stands
@@ -177,7 +180,8 @@ gone, that page divides by zero cells, which stops a SITL on a PC (a flight cont
 
 Channels: 1-4 AETR, 5 ARM, 6 flight mode (low ANGLE, middle NAV POSHOLD, high MANUAL), 7 gear (and flaps), 8 NAV RTH
 high and AUTO TUNE in the middle; the files in `configs/` set the modes that way. A flight ends when its plan does,
-when INAV disarms after landing, at `--duration`, or with Ctrl-C. Plans are lists in `inavsim/plans.py`.
+when INAV disarms after landing, at `--duration`, with Ctrl-C, or when INAV is still armed 30 s after the model
+stopped on the ground (exit code 1). Plans are lists in `inavsim/plans.py`.
 
 ## Sensor models
 
@@ -191,7 +195,7 @@ when INAV disarms after landing, at `--duration`, or with Ctrl-C. Plans are list
 | `--baro-noise SIGMA[,TAU]` | correlated barometer noise |
 | `--gps-delay S` | the GPS S seconds late |
 | `--no-pitot` | no airspeed sensor (INAV's virtual pitot can still run) |
-| `--rangefinder` | the height over the ground as a rangefinder, up to 10 m |
+| `--rangefinder` | the height over the ground as a rangefinder, up to 10 m (on by itself when INAV has a rangefinder: without readings it reports a hardware failure and refuses to arm) |
 | `--current-sensor` | the simulator's battery current |
 | `--no-use-imu` | INAV takes the simulator's attitude as it is, instead of estimating it from the simulated gyro and accelerometer as on a real board (the default) |
 
